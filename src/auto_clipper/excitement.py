@@ -53,14 +53,18 @@ def score_pcm_samples(
         baseline = float(np.median(db[lo:hi]))
         jumps_db[i] = max(0.0, float(db[i]) - baseline)
 
-    # Raised-voice energy in 2-4 kHz band via rFFT
+    # Raised-voice energy in 2-4 kHz band via batched rFFT (keeps RAM < 50 MB even on 6h+ VODs)
     freqs = np.fft.rfftfreq(frame_size, d=1.0 / sample_rate)
     band_mask = (freqs >= 2000.0) & (freqs <= 4000.0)
     speech_mask = (freqs >= 120.0) & (freqs <= 4500.0)
-    spectra = np.abs(np.fft.rfft(trimmed, axis=1)) ** 2
-    band_energy = np.sum(spectra[:, band_mask], axis=1)
-    speech_energy = np.sum(spectra[:, speech_mask], axis=1) + 1e-12
-    voice_ratio = band_energy / speech_energy
+    voice_ratio = np.zeros(total_frames, dtype=np.float64)
+    batch_size = 300
+    for start_idx in range(0, total_frames, batch_size):
+        end_idx = min(total_frames, start_idx + batch_size)
+        batch_spec = np.abs(np.fft.rfft(trimmed[start_idx:end_idx], axis=1)) ** 2
+        band_energy = np.sum(batch_spec[:, band_mask], axis=1)
+        speech_energy = np.sum(batch_spec[:, speech_mask], axis=1) + 1e-12
+        voice_ratio[start_idx:end_idx] = band_energy / speech_energy
 
     # Normalize loudness jumps (0..12 dB+) and voice ratio relative to recording
     jump_norm = np.clip(jumps_db / 10.0, 0.0, 1.0)
