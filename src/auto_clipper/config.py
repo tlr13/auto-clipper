@@ -76,6 +76,7 @@ class Settings:
     temp_dir: Path
     gemini_api_key: str
     gemini_model: str
+    gemini_fallback_model: str
     whisper_model: str
     whisper_device: str
     whisper_compute_type: str
@@ -109,6 +110,9 @@ class Settings:
             temp_dir=data_dir / "temp",
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip(),
+            gemini_fallback_model=os.getenv(
+                "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
+            ).strip(),
             whisper_model=os.getenv("WHISPER_MODEL", "small").strip(),
             whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip(),
             whisper_compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8").strip(),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -55,6 +56,83 @@ class LLMClipSelectionResponse(BaseModel):
 def _notify(cb: ProgressCallback | None, message: str) -> None:
     if cb is not None:
         cb(message)
+
+
+def _is_transient_api_error(exc: Exception) -> bool:
+    """Return True for temporary overload / rate-limit errors (503/429/unavailable)."""
+    status_code = getattr(exc, "status_code", None)
+    if status_code in {429, 500, 502, 503, 504}:
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "503",
+            "429",
+            "service_unavailable",
+            "high demand",
+            "resource_exhausted",
+            "temporarily unavailable",
+            "overloaded",
+        )
+    )
+
+
+def _create_interaction_with_fallback(
+    genai_client: Any,
+    *,
+    primary_model: str,
+    fallback_model: str,
+    prompt: str,
+    schema: dict[str, Any],
+    max_retries_per_model: int = 2,
+    retry_delay_seconds: float = 2.0,
+    progress_callback: ProgressCallback | None = None,
+) -> Any:
+    """Call Gemini Interactions API with short retry and graceful fallback model."""
+    models_to_try = [primary_model]
+    if fallback_model and fallback_model != primary_model:
+        models_to_try.append(fallback_model)
+
+    last_error: Exception | None = None
+    for model_idx, model_name in enumerate(models_to_try):
+        for attempt in range(1, max_retries_per_model + 1):
+            try:
+                return genai_client.interactions.create(
+                    model=model_name,
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    input=prompt,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": schema,
+                    },
+                )
+            except Exception as exc:
+                last_error = exc
+                if not _is_transient_api_error(exc):
+                    raise
+                if attempt < max_retries_per_model:
+                    _notify(
+                        progress_callback,
+                        f"Model {model_name} sedang sibuk, mencoba ulang "
+                        f"({attempt}/{max_retries_per_model})...",
+                    )
+                    if retry_delay_seconds > 0:
+                        time.sleep(retry_delay_seconds * attempt)
+                    continue
+                if model_idx + 1 < len(models_to_try):
+                    next_model = models_to_try[model_idx + 1]
+                    _notify(
+                        progress_callback,
+                        f"Model {model_name} sedang padat (503/429), otomatis beralih ke "
+                        f"fallback {next_model}...",
+                    )
+                    break
+                raise
+
+    assert last_error is not None  # pragma: no cover
+    raise last_error
 
 
 def _strip_json_fences(raw_text: str) -> str:
@@ -150,6 +228,7 @@ def select_clips(
     max_duration_seconds: int | None = None,
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
+    retry_delay_seconds: float = 2.0,
 ) -> list[ClipCandidate]:
     """Analyze a timestamped transcript with Gemini Interactions API and return candidates."""
     if not transcript.segments:
@@ -200,15 +279,14 @@ def select_clips(
             max_clips=target_max,
         )
 
-        interaction = genai_client.interactions.create(
-            model=settings.gemini_model,
-            system_instruction=SYSTEM_INSTRUCTION,
-            input=prompt,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema,
-            },
+        interaction = _create_interaction_with_fallback(
+            genai_client,
+            primary_model=settings.gemini_model,
+            fallback_model=settings.gemini_fallback_model,
+            prompt=prompt,
+            schema=schema,
+            retry_delay_seconds=retry_delay_seconds,
+            progress_callback=progress_callback,
         )
         raw_output = getattr(interaction, "output_text", None) or ""
         if not raw_output.strip():

@@ -39,7 +39,13 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, bool]:
             st.error("FFmpeg: Belum ditemukan di PATH")
 
         if status["gemini_api_key_configured"]:
-            st.success(f"Gemini API: Siap ({base_settings.gemini_model})")
+            fallback_info = (
+                f" -> fallback {base_settings.gemini_fallback_model}"
+                if base_settings.gemini_fallback_model
+                and base_settings.gemini_fallback_model != base_settings.gemini_model
+                else ""
+            )
+            st.success(f"Gemini API: Siap ({base_settings.gemini_model}{fallback_info})")
         else:
             st.warning("Gemini API Key: Belum diisi di `.env`")
 

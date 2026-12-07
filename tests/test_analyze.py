@@ -80,3 +80,73 @@ def test_select_clips_calls_interactions_api_with_structured_schema() -> None:
     assert call["response_format"]["type"] == "text"
     assert call["response_format"]["mime_type"] == "application/json"
     assert "properties" in call["response_format"]["schema"]
+
+
+def test_select_clips_falls_back_to_secondary_model_on_503() -> None:
+    attempted_models: list[str] = []
+    fake_payload = LLMClipSelectionResponse(
+        clips=[
+            LLMClipItem(
+                title="Fallback Berhasil",
+                hook_line="Tetap jalan meski model utama padat.",
+                start_seconds=5.0,
+                end_seconds=30.0,
+                reason="Fallback otomatis aktif.",
+                hook_score=8,
+                retention_score=8,
+                completeness_score=8,
+            )
+        ]
+    ).model_dump_json()
+
+    class FlakyInteractions:
+        def create(self, **kwargs):
+            model = kwargs["model"]
+            attempted_models.append(model)
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("Error code: 503 - service_unavailable: high demand")
+            return SimpleNamespace(output_text=fake_payload)
+
+    fake_client = SimpleNamespace(interactions=FlakyInteractions())
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    transcript = Transcript(
+        language="id",
+        segments=[TranscriptSegment(start=5.0, end=30.0, text="Tes fallback.")],
+    )
+
+    candidates = select_clips(
+        transcript,
+        settings,
+        client=fake_client,
+        retry_delay_seconds=0.0,
+    )
+    assert len(candidates) == 1
+    assert candidates[0].title == "Fallback Berhasil"
+    assert attempted_models == [
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ]
+
+
+def test_select_clips_raises_immediately_on_non_transient_error() -> None:
+    import pytest
+
+    class AuthErrorInteractions:
+        def create(self, **kwargs):
+            raise RuntimeError("401 UNAUTHORIZED: invalid api key")
+
+    fake_client = SimpleNamespace(interactions=AuthErrorInteractions())
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    transcript = Transcript(
+        language="id",
+        segments=[TranscriptSegment(start=0.0, end=20.0, text="Tes error auth.")],
+    )
+
+    with pytest.raises(RuntimeError, match="401 UNAUTHORIZED"):
+        select_clips(
+            transcript,
+            settings,
+            client=fake_client,
+            retry_delay_seconds=0.0,
+        )
