@@ -1,0 +1,51 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Working media, transcripts, manifests, renders & temp files (keep folder structure via .gitkeep)
+data/inputs/*
+!data/inputs/.gitkeep
+data/transcripts/*
+!data/transcripts/.gitkeep
+data/manifests/*
+!data/manifests/.gitkeep
+data/outputs/*
+!data/outputs/.gitkeep
+data/temp/*
+!data/temp/.gitkeep
+
+# Heavy media & local model caches
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.mp3
+*.wav
+*.m4a
+*.flac
+models/
+.cache/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log

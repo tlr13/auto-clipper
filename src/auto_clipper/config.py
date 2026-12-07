@@ -1,0 +1,122 @@
+"""Portable application configuration resolved relative to the project root."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - allows running config checks before deps install
+    load_dotenv = None  # type: ignore[assignment]
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime settings loaded from environment variables and `.env`."""
+
+    project_root: Path
+    data_dir: Path
+    inputs_dir: Path
+    transcripts_dir: Path
+    manifests_dir: Path
+    outputs_dir: Path
+    temp_dir: Path
+    gemini_api_key: str
+    gemini_model: str
+    whisper_model: str
+    whisper_device: str
+    whisper_compute_type: str
+    whisper_vad_filter: bool
+    whisper_word_timestamps: bool
+    ffmpeg_bin: str
+    audio_loudnorm: bool
+    default_min_clip_seconds: int
+    default_max_clip_seconds: int
+    default_max_clips: int
+    clip_pad_start_seconds: float
+    clip_pad_end_seconds: float
+    transcript_chunk_minutes: float
+    transcript_chunk_overlap_minutes: float
+
+    @classmethod
+    def load(cls, env_file: Path | None = None) -> Settings:
+        """Load settings from `.env` (if present) and environment variables."""
+        target_env = env_file or (PROJECT_ROOT / ".env")
+        if load_dotenv is not None and target_env.exists():
+            load_dotenv(target_env, override=False)
+
+        data_dir = PROJECT_ROOT / "data"
+        return cls(
+            project_root=PROJECT_ROOT,
+            data_dir=data_dir,
+            inputs_dir=data_dir / "inputs",
+            transcripts_dir=data_dir / "transcripts",
+            manifests_dir=data_dir / "manifests",
+            outputs_dir=data_dir / "outputs",
+            temp_dir=data_dir / "temp",
+            gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+            gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip(),
+            whisper_model=os.getenv("WHISPER_MODEL", "small").strip(),
+            whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip(),
+            whisper_compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8").strip(),
+            whisper_vad_filter=_env_bool("WHISPER_VAD_FILTER", True),
+            whisper_word_timestamps=_env_bool("WHISPER_WORD_TIMESTAMPS", True),
+            ffmpeg_bin=os.getenv("FFMPEG_BIN", "ffmpeg").strip(),
+            audio_loudnorm=_env_bool("AUDIO_LOUDNORM", True),
+            default_min_clip_seconds=int(os.getenv("DEFAULT_MIN_CLIP_SECONDS", "15")),
+            default_max_clip_seconds=int(os.getenv("DEFAULT_MAX_CLIP_SECONDS", "60")),
+            default_max_clips=int(os.getenv("DEFAULT_MAX_CLIPS", "5")),
+            clip_pad_start_seconds=float(os.getenv("CLIP_PAD_START_SECONDS", "0.35")),
+            clip_pad_end_seconds=float(os.getenv("CLIP_PAD_END_SECONDS", "0.45")),
+            transcript_chunk_minutes=float(os.getenv("TRANSCRIPT_CHUNK_MINUTES", "15.0")),
+            transcript_chunk_overlap_minutes=float(
+                os.getenv("TRANSCRIPT_CHUNK_OVERLAP_MINUTES", "2.0")
+            ),
+        )
+
+    def ensure_directories(self) -> None:
+        """Create required working data directories if they do not exist."""
+        for directory in (
+            self.inputs_dir,
+            self.transcripts_dir,
+            self.manifests_dir,
+            self.outputs_dir,
+            self.temp_dir,
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+
+    def check_environment(self) -> dict[str, bool]:
+        """Return readiness status for external tools and credentials."""
+        ffmpeg_found = (
+            shutil.which(self.ffmpeg_bin) is not None or Path(self.ffmpeg_bin).is_file()
+        )
+        has_api_key = bool(
+            self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here"
+        )
+        return {
+            "ffmpeg_available": ffmpeg_found,
+            "gemini_api_key_configured": has_api_key,
+            "data_dirs_exist": all(
+                d.exists()
+                for d in (
+                    self.inputs_dir,
+                    self.transcripts_dir,
+                    self.manifests_dir,
+                    self.outputs_dir,
+                    self.temp_dir,
+                )
+            ),
+        }
