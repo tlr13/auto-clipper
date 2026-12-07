@@ -86,14 +86,32 @@ def test_build_layout_filter_variants(tmp_path: Path) -> None:
     fc_blur, vf_blur, _ = build_layout_filter("vertical_blur", ass_path=ass_file)
     assert vf_blur is None
     assert fc_blur is not None
-    assert "boxblur=24:4" in fc_blur
+    assert "gblur=sigma=12" in fc_blur
+    assert "boxblur" not in fc_blur
 
     fc_split, vf_split, _ = build_layout_filter(
         "vertical_split",
-        facecam_position="top_left",
+        facecam_position="mid_left",
         ass_path=ass_file,
     )
     assert vf_split is None
     assert fc_split is not None
     assert "vstack=inputs=2" in fc_split
-    assert "crop=iw*0.36:ih*0.42:0:0" in fc_split
+    assert "crop=iw*0.24:ih*0.26:0:ih*0.41" in fc_split
+
+
+def test_karaoke_groups_break_cleanly_at_sentence_punctuation() -> None:
+    from auto_clipper.styling import _group_karaoke_words
+
+    words = [
+        WordTimestamp(start=0.0, end=0.3, word="Davis,"),
+        WordTimestamp(start=0.3, end=0.6, word="you"),
+        WordTimestamp(start=0.6, end=0.9, word="suck!"),
+        WordTimestamp(start=1.0, end=1.3, word="No"),
+        WordTimestamp(start=1.3, end=1.6, word="way!"),
+    ]
+    groups = _group_karaoke_words(words, max_words=3)
+    assert [[w.word for w in g] for g in groups] == [
+        ["Davis,", "you", "suck!"],
+        ["No", "way!"],
+    ]

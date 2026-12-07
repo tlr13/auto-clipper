@@ -61,8 +61,10 @@ LAYOUT_LABELS: dict[LayoutMode, str] = {
 }
 
 FACECAM_LABELS: dict[FacecamPosition, str] = {
+    "mid_left": "Kiri Tengah (Kai Cenat / Among Us)",
     "top_right": "Kanan Atas (Standar Streamer)",
     "top_left": "Kiri Atas",
+    "mid_right": "Kanan Tengah",
     "bottom_right": "Kanan Bawah",
     "bottom_left": "Kiri Bawah",
 }
@@ -527,11 +529,18 @@ def _render_manifest_review(
                 options=["vertical_blur", "vertical_split", "vertical_crop", "original"],
                 format_func=lambda m: LAYOUT_LABELS[m],
             )
-            facecam_pos: FacecamPosition = "top_right"
+            facecam_pos: FacecamPosition = "mid_left"
             if layout_mode == "vertical_split":
                 facecam_pos = st.selectbox(
                     "Posisi Facecam Streamer",
-                    options=["top_right", "top_left", "bottom_right", "bottom_left"],
+                    options=[
+                        "mid_left",
+                        "top_right",
+                        "top_left",
+                        "mid_right",
+                        "bottom_right",
+                        "bottom_left",
+                    ],
                     format_func=lambda p: FACECAM_LABELS[p],
                 )
         with s_col2:

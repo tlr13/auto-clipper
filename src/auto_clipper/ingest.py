@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from auto_clipper.config import resolve_binary
+from auto_clipper.config import ensure_binary_dir_in_path, resolve_binary
 from auto_clipper.models import Chapter, HeatmapPoint, VideoSource
 
 ProgressCallback = Callable[[str], None]
@@ -120,7 +120,7 @@ def ingest_youtube(
         ) from exc
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    resolved_ffmpeg = resolve_binary(ffmpeg_bin or "ffmpeg")
+    resolved_ffmpeg = ensure_binary_dir_in_path(ffmpeg_bin or "ffmpeg")
 
     base_opts: dict[str, Any] = {
         "noplaylist": True,
@@ -247,8 +247,17 @@ def download_video_section(
     if video_duration is not None and video_duration > 0:
         dl_end = min(video_duration, dl_end)
 
-    resolved_ffmpeg = resolve_binary(ffmpeg_bin or "ffmpeg")
+    resolved_ffmpeg = ensure_binary_dir_in_path(ffmpeg_bin or "ffmpeg")
     target_template = str(output_dir / f"{section_stem}.%(ext)s")
+
+    # Clear yt-dlp's cached FFmpegPostProcessor probe if PATH was updated after import
+    if resolved_ffmpeg:
+        try:
+            from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+
+            FFmpegPostProcessor._versions = {}
+        except Exception:
+            pass
 
     opts: dict[str, Any] = {
         "noplaylist": True,

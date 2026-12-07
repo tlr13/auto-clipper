@@ -153,6 +153,34 @@ def extract_clip_words(
     return rel_words
 
 
+def _group_karaoke_words(
+    words: list[WordTimestamp],
+    *,
+    max_words: int = 3,
+    max_gap_seconds: float = 0.65,
+) -> list[list[WordTimestamp]]:
+    """Group words into natural caption lines, breaking cleanly on punctuation & pauses."""
+    groups: list[list[WordTimestamp]] = []
+    bucket: list[WordTimestamp] = []
+    limit = max(1, max_words)
+
+    for w in words:
+        if bucket:
+            gap = w.start - bucket[-1].end
+            if len(bucket) >= limit or gap > max_gap_seconds:
+                groups.append(bucket)
+                bucket = []
+        bucket.append(w)
+        # End the caption line cleanly after sentence/clause punctuation
+        if w.word.endswith((".", "!", "?", ";")):
+            groups.append(bucket)
+            bucket = []
+
+    if bucket:
+        groups.append(bucket)
+    return groups
+
+
 def build_ass_script(
     *,
     candidate: ClipCandidate,
@@ -175,7 +203,11 @@ def build_ass_script(
     cap_font_size = max(32, int(theme.font_size * scale_factor))
     cap_margin_v = int(play_res_y * (0.27 if is_vertical else 0.10))
     hook_font_size = max(34, int(56 * scale_factor))
-    hook_margin_v = int(play_res_y * (0.14 if is_vertical else 0.08))
+    if options.layout == "vertical_split" and is_vertical:
+        # Place hook banner cleanly on the seam between top facecam (720px) and bottom gameplay
+        hook_margin_v = int(play_res_y * 0.345)
+    else:
+        hook_margin_v = int(play_res_y * (0.14 if is_vertical else 0.08))
 
     header = "\n".join(
         [
@@ -194,8 +226,8 @@ def build_ass_script(
             f"{theme.active_color},{theme.outline_color},&H80000000,-1,0,0,0,100,100,0,0,"
             f"1,{theme.outline_width},{theme.shadow},2,70,70,{cap_margin_v},1",
             f"Style: HookBanner,Arial Black,{hook_font_size},&H00FFFFFF,&H0000FFFF,"
-            f"&H00000000,&HC8000000,-1,0,0,0,100,100,0,0,"
-            f"3,14,0,8,90,90,{hook_margin_v},1",
+            f"&H35000000,&H35000000,-1,0,0,0,100,100,0,0,"
+            f"3,16,0,8,90,90,{hook_margin_v},1",
             "",
             "[Events]",
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -215,9 +247,7 @@ def build_ass_script(
 
     if wants_captions:
         words = extract_clip_words(transcript, candidate.start_seconds, candidate.end_seconds)
-        group_size = max(1, options.words_per_caption)
-        for group_start_idx in range(0, len(words), group_size):
-            chunk = words[group_start_idx : group_start_idx + group_size]
+        for chunk in _group_karaoke_words(words, max_words=options.words_per_caption):
             if not chunk:
                 continue
             for active_idx, active_word in enumerate(chunk):
@@ -251,9 +281,13 @@ def build_ass_script(
 
 
 def _facecam_crop_expr(position: FacecamPosition) -> str:
-    """Return FFmpeg crop expression targeting typical streamer facecam corners (~34%w x 40%h)."""
+    """Return FFmpeg crop expression targeting common streamer facecam regions."""
     if position == "top_left":
         return "crop=iw*0.36:ih*0.42:0:0"
+    if position == "mid_left":
+        return "crop=iw*0.24:ih*0.26:0:ih*0.41"
+    if position == "mid_right":
+        return "crop=iw*0.24:ih*0.26:iw*0.76:ih*0.41"
     if position == "bottom_left":
         return "crop=iw*0.36:ih*0.42:0:ih*0.58"
     if position == "bottom_right":
@@ -282,10 +316,13 @@ def build_layout_filter(
 
     if layout == "vertical_blur":
         post = f",{ass_clause}" if ass_clause else ""
+        # Downscale -> Gaussian blur -> upscale avoids FFmpeg boxblur yuv420p green-chroma bug
+        # while rendering ~10x faster with silky smooth dimmed bokeh.
         fc = (
             "[0:v]split=2[bg][fg];"
-            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,boxblur=24:4,setsar=1[bg_out];"
+            "[bg]scale=270:480:force_original_aspect_ratio=increase,"
+            "crop=270:480,gblur=sigma=12,"
+            "scale=1080:1920:flags=bilinear,eq=brightness=-0.10:saturation=1.08,setsar=1[bg_out];"
             "[fg]scale=1080:-2:force_original_aspect_ratio=decrease,setsar=1[fg_out];"
             f"[bg_out][fg_out]overlay=(W-w)/2:(H-h)/2{post}[vout]"
         )

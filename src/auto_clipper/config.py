@@ -63,6 +63,19 @@ def resolve_binary(binary_name: str) -> str | None:
     return None
 
 
+def ensure_binary_dir_in_path(binary_name: str) -> str | None:
+    """Resolve binary and prepend its directory to `os.environ['PATH']` for child tools (yt-dlp)."""
+    resolved = resolve_binary(binary_name)
+    if not resolved:
+        return None
+    bin_dir = str(Path(resolved).parent)
+    current_path = os.environ.get("PATH", "")
+    path_parts = [p.lower() for p in current_path.split(os.pathsep) if p]
+    if bin_dir.lower() not in path_parts:
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
+    return resolved
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime settings loaded from environment variables and `.env`."""
@@ -142,8 +155,8 @@ class Settings:
         )
 
     def resolve_ffmpeg_bin(self) -> str | None:
-        """Return resolved FFmpeg executable path if installed, else None."""
-        return resolve_binary(self.ffmpeg_bin)
+        """Return resolved FFmpeg executable path (and ensure its dir is in PATH), else None."""
+        return ensure_binary_dir_in_path(self.ffmpeg_bin)
 
     def resolve_ffprobe_bin(self) -> str | None:
         """Return resolved FFprobe executable path if installed, else None."""

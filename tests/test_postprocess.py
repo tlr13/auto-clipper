@@ -2,6 +2,7 @@
 
 from auto_clipper.models import (
     ClipCandidate,
+    ExcitementPeak,
     HeatmapPoint,
     Transcript,
     TranscriptSegment,
@@ -9,6 +10,7 @@ from auto_clipper.models import (
 )
 from auto_clipper.postprocess import (
     chunk_transcript,
+    compute_excitement_overlap,
     compute_heatmap_overlap,
     deduplicate_and_rank_clips,
     extract_heatmap_peaks,
@@ -116,3 +118,37 @@ def test_deduplicate_and_rank_clips_prefers_higher_overall_score() -> None:
     assert ranked[0].heatmap_score == 0.9
     assert compute_heatmap_overlap(18.0, 48.0, heatmap) == 0.9
     assert temporal_iou(15.0, 45.0, 18.0, 48.0) > 0.35
+
+
+def test_excitement_overlap_tolerance_and_action_mode_ranking() -> None:
+    peaks = [ExcitementPeak(start_time=4303.0, end_time=4304.0, score=0.85)]
+    # Clip starts 1.3s after peak -> caught by +/-5s tolerance
+    assert compute_excitement_overlap(4305.3, 4356.0, peaks) == 0.85
+
+    outro = ClipCandidate(
+        title="Outro",
+        start_seconds=4900.0,
+        end_seconds=4940.0,
+        reason="Outro",
+        hook_score=9,
+        retention_score=9,
+        completeness_score=9,
+        heatmap_score=0.2,
+    )
+    hype = ClipCandidate(
+        title="Hype Moment",
+        start_seconds=4305.3,
+        end_seconds=4350.0,
+        reason="Scream + replay",
+        hook_score=9,
+        retention_score=8,
+        completeness_score=9,
+        heatmap_score=0.95,
+    )
+    ranked = deduplicate_and_rank_clips(
+        [outro, hype],
+        excitement_peaks=peaks,
+        moment_mix="action",
+    )
+    assert ranked[0].title == "Hype Moment"
+    assert ranked[0].excitement_score == 0.85

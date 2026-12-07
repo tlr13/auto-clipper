@@ -10,7 +10,15 @@ from pydantic import BaseModel, Field, model_validator
 SourceType = Literal["youtube", "local"]
 MomentMix = Literal["balanced", "action", "dialogue"]
 LayoutMode = Literal["original", "vertical_crop", "vertical_blur", "vertical_split"]
-FacecamPosition = Literal["top_left", "top_right", "bottom_left", "bottom_right", "auto"]
+FacecamPosition = Literal[
+    "top_left",
+    "top_right",
+    "mid_left",
+    "mid_right",
+    "bottom_left",
+    "bottom_right",
+    "auto",
+]
 CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
 
 

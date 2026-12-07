@@ -38,6 +38,23 @@ def test_build_ffmpeg_cut_command_uses_two_pass_seeking_and_loudnorm() -> None:
     assert "+faststart" in cmd
 
 
+def test_build_ffmpeg_cut_command_uses_exact_pts0_seek_with_filters() -> None:
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    cmd = build_ffmpeg_cut_command(
+        Path("input.mp4"),
+        Path("out.mp4"),
+        start_seconds=947.81,
+        end_seconds=964.36,
+        settings=settings,
+        video_filter="ass='cap.ass'",
+    )
+    input_idx = cmd.index("-i")
+    # Single exact input seek before -i, no secondary -ss after -i (keeps ASS at PTS=0.000)
+    assert cmd[input_idx - 2 : input_idx] == ["-ss", "947.810"]
+    assert "-ss" not in cmd[input_idx + 1 :]
+    assert cmd[input_idx + 2 : input_idx + 4] == ["-t", "16.550"]
+
+
 def test_build_audio_extract_command() -> None:
     settings = Settings.load(env_file=Path("nonexistent.env"))
     cmd = build_audio_extract_command(Path("in.mp4"), Path("out.wav"), settings)

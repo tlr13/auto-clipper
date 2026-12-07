@@ -17,7 +17,12 @@ from auto_clipper.cutter import (
 )
 from auto_clipper.encoders import detect_video_encoder
 from auto_clipper.excitement import analyze_audio_excitement
-from auto_clipper.ingest import download_video_section, ingest_local_file, ingest_youtube
+from auto_clipper.ingest import (
+    _find_cached_video,
+    download_video_section,
+    ingest_local_file,
+    ingest_youtube,
+)
 from auto_clipper.models import (
     ClipManifest,
     MomentMix,
@@ -175,6 +180,7 @@ def discover_clips(
         max_clips=target_max,
         heatmap=source.heatmap,
         excitement_peaks=source.excitement_peaks,
+        moment_mix=active_mix,
     )
 
     manifest = ClipManifest(
@@ -256,7 +262,12 @@ def render_manifest(
 
     stem = manifest.source.video_id or manifest.source.local_path.stem
     rendered_clips: list[RenderedClip] = []
-    full_fallback_path: Path | None = None
+    cached_full_video = (
+        _find_cached_video(cfg.inputs_dir, stem)
+        if manifest.source.is_audio_only
+        else None
+    )
+    full_fallback_path: Path | None = cached_full_video
 
     for idx, candidate in enumerate(selected_candidates, start=1):
         slug = sanitize_filename(candidate.title)
@@ -266,7 +277,11 @@ def render_manifest(
         temp_section: Path | None = None
         temp_ass: Path | None = None
         try:
-            if manifest.source.is_audio_only and manifest.source.source_type == "youtube":
+            if full_fallback_path is not None:
+                source_video = full_fallback_path
+                cut_start = candidate.start_seconds
+                cut_end = candidate.end_seconds
+            elif manifest.source.is_audio_only and manifest.source.source_type == "youtube":
                 try:
                     temp_section, section_offset = download_video_section(
                         manifest.source.original_input,

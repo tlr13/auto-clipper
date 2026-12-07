@@ -9,7 +9,7 @@ Implements battle-tested techniques from production auto-clippers:
 
 from __future__ import annotations
 
-from auto_clipper.models import ClipCandidate, ExcitementPeak, HeatmapPoint, Transcript
+from auto_clipper.models import ClipCandidate, ExcitementPeak, HeatmapPoint, MomentMix, Transcript
 
 
 def extract_heatmap_peaks(
@@ -60,14 +60,17 @@ def compute_excitement_overlap(
     start_seconds: float,
     end_seconds: float,
     excitement_peaks: list[ExcitementPeak],
+    *,
+    tolerance_seconds: float = 5.0,
 ) -> float | None:
-    """Return the maximum audio excitement score overlapping `[start_seconds, end_seconds]`."""
+    """Return max audio excitement score overlapping `[start - tol, end + tol]`."""
     if not excitement_peaks:
         return None
+    tol = max(0.0, tolerance_seconds)
     overlapping = [
         pt.score
         for pt in excitement_peaks
-        if pt.end_time > start_seconds and pt.start_time < end_seconds
+        if (pt.end_time + tol) >= start_seconds and (pt.start_time - tol) <= end_seconds
     ]
     if not overlapping:
         return 0.0
@@ -193,6 +196,7 @@ def deduplicate_and_rank_clips(
     iou_threshold: float = 0.35,
     heatmap: list[HeatmapPoint] | None = None,
     excitement_peaks: list[ExcitementPeak] | None = None,
+    moment_mix: MomentMix = "balanced",
 ) -> list[ClipCandidate]:
     """Filter invalid durations, attach heatmap/excitement overlap, deduplicate, and rank."""
     enriched: list[ClipCandidate] = []
@@ -212,7 +216,13 @@ def deduplicate_and_rank_clips(
             clip = clip.model_copy(update=updates)
         enriched.append(clip)
 
-    enriched.sort(key=lambda c: (c.overall_score, c.hook_score), reverse=True)
+    def _rank_key(c: ClipCandidate) -> tuple[float, float, int]:
+        if moment_mix == "action":
+            hype_boost = 0.75 * (c.heatmap_score or 0.0) + 0.65 * (c.excitement_score or 0.0)
+            return (c.overall_score + hype_boost, c.heatmap_score or 0.0, c.hook_score)
+        return (c.overall_score, c.heatmap_score or 0.0, c.hook_score)
+
+    enriched.sort(key=_rank_key, reverse=True)
 
     chosen: list[ClipCandidate] = []
     for clip in enriched:

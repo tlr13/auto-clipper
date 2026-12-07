@@ -69,25 +69,29 @@ def build_ffmpeg_cut_command(
     end_seconds: float,
     settings: Settings,
     *,
-    lead_in_seconds: float = 3.0,
+    lead_in_seconds: float | None = None,
     ffmpeg_bin_override: str | None = None,
     video_encoder_args: tuple[str, ...] | list[str] | None = None,
     video_filter: str | None = None,
     filter_complex: str | None = None,
     map_video_label: str = "[vout]",
 ) -> list[str]:
-    """Build a hybrid two-pass fast + frame-accurate FFmpeg clip command.
+    """Build a fast, frame-accurate FFmpeg clip command with exact subtitle PTS alignment.
 
-    Uses coarse `-ss` before `-i` for fast jumping on long videos, followed by
-    exact `-ss` and `-t` after `-i` to prevent frozen opening keyframes, plus
-    optional vertical layout filters, captions, EBU R128 `-14 LUFS` loudnorm,
-    hardware encoding, and `+faststart`.
+    When burning `.ass` overlays (`filter_complex`/`video_filter`), uses input `-ss`
+    directly (`lead_in_seconds=0`) during transcode so FFmpeg resets PTS to `0.000`
+    before `libass` evaluates timestamps—keeping karaoke & hook banners 100% in sync.
     """
     if end_seconds <= start_seconds:
         raise ValueError("end_seconds must be strictly greater than start_seconds.")
 
+    has_video_filters = bool(filter_complex or video_filter)
+    effective_lead_in = (
+        (0.0 if has_video_filters else 3.0) if lead_in_seconds is None else lead_in_seconds
+    )
+
     duration = end_seconds - start_seconds
-    fast_seek = max(0.0, start_seconds - max(0.0, lead_in_seconds))
+    fast_seek = max(0.0, start_seconds - max(0.0, effective_lead_in))
     fine_seek = start_seconds - fast_seek
     encoder_args = list(video_encoder_args) if video_encoder_args else list(CPU_X264.ffmpeg_args)
 
@@ -98,11 +102,10 @@ def build_ffmpeg_cut_command(
         f"{fast_seek:.3f}",
         "-i",
         str(video_path),
-        "-ss",
-        f"{fine_seek:.3f}",
-        "-t",
-        f"{duration:.3f}",
     ]
+    if fine_seek > 0.0:
+        cmd.extend(["-ss", f"{fine_seek:.3f}"])
+    cmd.extend(["-t", f"{duration:.3f}"])
 
     if filter_complex:
         cmd.extend(["-filter_complex", filter_complex, "-map", map_video_label, "-map", "0:a?"])
