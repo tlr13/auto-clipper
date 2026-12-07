@@ -80,6 +80,8 @@ def _is_transient_api_error(exc: Exception) -> bool:
             "resource_exhausted",
             "temporarily unavailable",
             "overloaded",
+            "timed out",
+            "timeout",
         )
     )
 
@@ -91,20 +93,22 @@ def _create_interaction_with_fallback(
     fallback_model: str,
     prompt: str,
     schema: dict[str, Any],
-    max_retries_per_model: int = 2,
     retry_delay_seconds: float = 2.0,
     progress_callback: ProgressCallback | None = None,
-) -> Any:
-    """Call Gemini Interactions API with short retry and graceful fallback model."""
+) -> tuple[Any, str]:
+    """Call Gemini Interactions API with fast-fail fallback (`(interaction, used_model)`)."""
     models_to_try = [primary_model]
     if fallback_model and fallback_model != primary_model:
         models_to_try.append(fallback_model)
 
     last_error: Exception | None = None
     for model_idx, model_name in enumerate(models_to_try):
-        for attempt in range(1, max_retries_per_model + 1):
+        has_next_model = model_idx + 1 < len(models_to_try)
+        # Fail fast on primary (1 attempt) when a fallback exists; allow 2 attempts on last model
+        attempts_for_model = 1 if has_next_model else 2
+        for attempt in range(1, attempts_for_model + 1):
             try:
-                return genai_client.interactions.create(
+                interaction = genai_client.interactions.create(
                     model=model_name,
                     system_instruction=SYSTEM_INSTRUCTION,
                     input=prompt,
@@ -114,24 +118,25 @@ def _create_interaction_with_fallback(
                         "schema": schema,
                     },
                 )
+                return interaction, model_name
             except Exception as exc:
                 last_error = exc
                 if not _is_transient_api_error(exc):
                     raise
-                if attempt < max_retries_per_model:
+                if attempt < attempts_for_model:
                     _notify(
                         progress_callback,
                         f"Model {model_name} sedang sibuk, mencoba ulang "
-                        f"({attempt}/{max_retries_per_model})...",
+                        f"({attempt}/{attempts_for_model})...",
                     )
                     if retry_delay_seconds > 0:
                         time.sleep(retry_delay_seconds * attempt)
                     continue
-                if model_idx + 1 < len(models_to_try):
+                if has_next_model:
                     next_model = models_to_try[model_idx + 1]
                     _notify(
                         progress_callback,
-                        f"Model {model_name} sedang padat (503/429), otomatis beralih ke "
+                        f"Model {model_name} sedang padat (503/429), langsung beralih ke "
                         f"fallback {next_model}...",
                     )
                     break
@@ -304,7 +309,13 @@ def select_clips(
             raise RuntimeError(
                 "google-genai is not installed. Run `pip install -e .[dev]` in your venv."
             ) from exc
-        genai_client = genai.Client(api_key=settings.gemini_api_key)
+        genai_client = genai.Client(
+            api_key=settings.gemini_api_key,
+            http_options={
+                "timeout": 45_000,
+                "retry_options": {"attempts": 1},
+            },
+        )
 
     chunks = chunk_transcript(
         transcript,
@@ -314,6 +325,7 @@ def select_clips(
     schema = LLMClipSelectionResponse.model_json_schema()
 
     candidates: list[ClipCandidate] = []
+    active_model = settings.gemini_model
     for idx, chunk in enumerate(chunks, start=1):
         window_start = chunk.segments[0].start
         window_end = chunk.segments[-1].end
@@ -323,7 +335,7 @@ def select_clips(
             progress_callback,
             f"Menganalisis segmen {idx}/{len(chunks)} "
             f"({format_timestamp(window_start)} - {format_timestamp(window_end)}) "
-            f"dengan {settings.gemini_model}...",
+            f"dengan {active_model}...",
         )
         prompt = build_analysis_prompt(
             chunk,
@@ -334,9 +346,9 @@ def select_clips(
             max_clips=target_max,
         )
 
-        interaction = _create_interaction_with_fallback(
+        interaction, active_model = _create_interaction_with_fallback(
             genai_client,
-            primary_model=settings.gemini_model,
+            primary_model=active_model,
             fallback_model=settings.gemini_fallback_model,
             prompt=prompt,
             schema=schema,

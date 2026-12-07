@@ -135,9 +135,9 @@ class Settings:
             default_max_clips=int(os.getenv("DEFAULT_MAX_CLIPS", "5")),
             clip_pad_start_seconds=float(os.getenv("CLIP_PAD_START_SECONDS", "0.35")),
             clip_pad_end_seconds=float(os.getenv("CLIP_PAD_END_SECONDS", "0.45")),
-            transcript_chunk_minutes=float(os.getenv("TRANSCRIPT_CHUNK_MINUTES", "15.0")),
+            transcript_chunk_minutes=float(os.getenv("TRANSCRIPT_CHUNK_MINUTES", "45.0")),
             transcript_chunk_overlap_minutes=float(
-                os.getenv("TRANSCRIPT_CHUNK_OVERLAP_MINUTES", "2.0")
+                os.getenv("TRANSCRIPT_CHUNK_OVERLAP_MINUTES", "3.0")
             ),
         )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -38,6 +39,13 @@ st.set_page_config(
 )
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large-v3", "distil-large-v3"]
+GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon"]
+
+GEMINI_MODEL_LABELS: dict[str, str] = {
+    "gemini-4-hydrogen": "gemini-4-hydrogen (Seimbang, auto-fallback cepat)",
+    "gemini-3.5-flash-lite": "gemini-3.5-flash-lite (Tercepat & Paling Stabil)",
+    "gemini-4-argon": "gemini-4-argon (Reasoning Lebih Dalam)",
+}
 
 MOMENT_MIX_LABELS: dict[MomentMix, str] = {
     "balanced": "Balanced (Campuran Cerita + Hype)",
@@ -108,6 +116,17 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool]
 
         st.divider()
         st.subheader("Mode Cepat & Sinyal (Paket 1)")
+        model_options = list(GEMINI_MODELS)
+        if base_settings.gemini_model not in model_options:
+            model_options.insert(0, base_settings.gemini_model)
+        selected_gemini_model = st.selectbox(
+            "Model Gemini Analisis",
+            options=model_options,
+            index=model_options.index(base_settings.gemini_model),
+            format_func=lambda m: GEMINI_MODEL_LABELS.get(m, m),
+            help="Jika model utama sedang padat (503), otomatis langsung beralih ke fallback "
+            "tanpa menunggu lama.",
+        )
         audio_first = st.checkbox(
             "Audio-First (Unduh audio saja dulu)",
             value=base_settings.audio_first_youtube,
@@ -197,16 +216,18 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool]
                 options=manifests,
                 format_func=lambda p: p.name.replace(".manifest.json", ""),
             )
-            if st.button("Muat Manifest", use_container_width=True):
+            if st.button("Muat Manifest", width="stretch"):
                 st.session_state["active_manifest"] = load_manifest(selected_file)
                 st.session_state["active_manifest_path"] = selected_file
                 st.session_state["render_result"] = None
+                st.session_state["last_status_error"] = None
                 st.rerun()
         else:
             st.caption("Belum ada manifest tersimpan di `data/manifests/`.")
 
     runtime_settings = replace(
         base_settings,
+        gemini_model=selected_gemini_model,
         audio_first_youtube=audio_first,
         prefer_youtube_captions=prefer_yt_captions,
         enable_audio_excitement=enable_excitement,
@@ -220,44 +241,68 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool]
     return runtime_settings, moment_mix, force_retranscribe
 
 
+def _queue_discovery(source_input: str, source_type: str, label: str) -> None:
+    """Queue a Stage 1 discovery job so it runs in the prominent top full-width status panel."""
+    st.session_state["pending_discovery"] = {
+        "source_input": source_input,
+        "source_type": source_type,
+        "label": label,
+    }
+    st.session_state["last_status_error"] = None
+    st.session_state["last_status_notice"] = None
+    st.rerun()
+
+
 def _run_discovery(
     source_input: str,
     source_type: str,
+    label: str,
     settings: Settings,
     *,
     moment_mix: MomentMix,
     force_retranscribe: bool,
 ) -> None:
-    """Execute Stage 1 (Discover) inside a live Streamlit status container."""
-    with st.status("Tahap 1: Menjalankan analisis video...", expanded=True) as status_box:
+    """Execute Stage 1 (Discover) in a prominent full-width container with elapsed timer."""
+    started = time.perf_counter()
+    with st.status(f"Tahap 1: Menganalisis '{label}'...", expanded=True) as status_box:
         try:
+            def _log(msg: str) -> None:
+                elapsed = time.perf_counter() - started
+                st.write(f"• `[+{elapsed:.1f}s]` {msg}")
+
             manifest, manifest_path = discover_clips(
                 source_input,
                 source_type,  # type: ignore[arg-type]
                 settings,
                 moment_mix=moment_mix,
                 force_retranscribe=force_retranscribe,
-                progress_callback=lambda msg: st.write(f"• {msg}"),
+                progress_callback=_log,
             )
+            total_s = time.perf_counter() - started
             st.session_state["active_manifest"] = manifest
             st.session_state["active_manifest_path"] = manifest_path
             st.session_state["render_result"] = None
+            st.session_state["last_status_error"] = None
+            st.session_state["last_status_notice"] = (
+                f"Tahap 1 selesai dalam {total_s:.1f} detik! "
+                f"{len(manifest.candidates)} kandidat klip dari **{manifest.source.title}** "
+                "siap direview dan dirender di bagian **Tahap 2** di bawah."
+            )
             status_box.update(
-                label=f"Tahap 1 selesai! {len(manifest.candidates)} kandidat klip siap direview.",
+                label=(
+                    f"Tahap 1 selesai ({total_s:.1f} dtk) — "
+                    f"{len(manifest.candidates)} kandidat klip ditemukan!"
+                ),
                 state="complete",
                 expanded=False,
             )
         except Exception as exc:
+            st.session_state["last_status_error"] = str(exc)
             status_box.update(label="Tahap 1 gagal", state="error", expanded=True)
             st.error(str(exc))
 
 
-def _render_viral_discovery_tab(
-    settings: Settings,
-    moment_mix: MomentMix,
-    force_retranscribe: bool,
-    api_ready: bool,
-) -> None:
+def _render_viral_discovery_tab(api_ready: bool) -> None:
     """Render Paket 2: Viral Video Auto-Discovery tab."""
     st.caption(
         "Cari video/VOD yang sedang naik cepat berdasarkan **Viral Velocity (views/jam)**, "
@@ -336,7 +381,7 @@ def _render_viral_discovery_tab(
             with cols[idx % 2]:
                 with st.container(border=True):
                     if vid.thumbnail_url:
-                        st.image(vid.thumbnail_url, use_container_width=True)
+                        st.image(vid.thumbnail_url, width="stretch")
                     st.markdown(f"**{idx + 1}. {vid.title}**")
                     dur_label = (
                         format_timestamp(vid.duration_seconds) if vid.duration_seconds else "-"
@@ -361,15 +406,9 @@ def _render_viral_discovery_tab(
                         key=f"pick_viral_{idx}_{vid.video_id}",
                         type="primary",
                         disabled=not api_ready,
-                        use_container_width=True,
+                        width="stretch",
                     ):
-                        _run_discovery(
-                            vid.url,
-                            "youtube",
-                            settings,
-                            moment_mix=moment_mix,
-                            force_retranscribe=force_retranscribe,
-                        )
+                        _queue_discovery(vid.url, "youtube", vid.title[:50])
 
 
 def _render_manifest_review(
@@ -550,9 +589,10 @@ def _render_manifest_review(
             f"Tahap 2: Render {selected_count} Klip Terpilih (FFmpeg)",
             type="primary",
             disabled=render_disabled,
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state["active_manifest"] = updated_manifest
+            started = time.perf_counter()
             with st.status(
                 f"Tahap 2: Merender {selected_count} klip ({LAYOUT_LABELS[layout_mode]})...",
                 expanded=True,
@@ -563,11 +603,14 @@ def _render_manifest_review(
                         settings,
                         manifest_path=manifest_path,
                         render_options=render_options,
-                        progress_callback=lambda msg: st.write(f"• {msg}"),
+                        progress_callback=lambda msg: st.write(
+                            f"• `[+{time.perf_counter() - started:.1f}s]` {msg}"
+                        ),
                     )
                     st.session_state["render_result"] = result
+                    total_s = time.perf_counter() - started
                     render_box.update(
-                        label=f"Selesai merender {len(result.clips)} klip!",
+                        label=f"Selesai merender {len(result.clips)} klip ({total_s:.1f} dtk)!",
                         state="complete",
                         expanded=False,
                     )
@@ -596,7 +639,7 @@ def _render_outputs(result: PipelineResult) -> None:
                         file_name=rendered.output_path.name,
                         mime="video/mp4",
                         key=f"dl_{idx}_{rendered.output_path.name}",
-                        use_container_width=True,
+                        width="stretch",
                     )
                 else:
                     st.warning(f"File tidak ditemukan: {rendered.output_path}")
@@ -615,6 +658,33 @@ def main() -> None:
         "Audio Excitement + Gemini 4 + 9:16 Karaoke Studio"
     )
 
+    # Prominent full-width execution & feedback banner right at the top of the page
+    pending = st.session_state.pop("pending_discovery", None)
+    if pending is not None:
+        _run_discovery(
+            pending["source_input"],
+            pending["source_type"],
+            pending["label"],
+            settings,
+            moment_mix=moment_mix,
+            force_retranscribe=force_retranscribe,
+        )
+
+    if st.session_state.get("last_status_notice"):
+        st.success(st.session_state["last_status_notice"])
+    if st.session_state.get("last_status_error"):
+        st.error(f"Error terakhir: {st.session_state['last_status_error']}")
+
+    active_manifest: ClipManifest | None = st.session_state.get("active_manifest")
+    active_manifest_path: Path | None = st.session_state.get("active_manifest_path")
+    if active_manifest is not None:
+        _render_manifest_review(active_manifest, active_manifest_path, settings)
+
+    render_result: PipelineResult | None = st.session_state.get("render_result")
+    if render_result is not None and render_result.clips:
+        _render_outputs(render_result)
+
+    st.divider()
     st.subheader("Tahap 1: Cari Video Viral atau Pilih Sumber")
     tab_discover, tab_url, tab_local = st.tabs(
         [
@@ -625,7 +695,7 @@ def main() -> None:
     )
 
     with tab_discover:
-        _render_viral_discovery_tab(settings, moment_mix, force_retranscribe, api_ready)
+        _render_viral_discovery_tab(api_ready)
 
     with tab_url:
         video_url = st.text_input(
@@ -639,13 +709,7 @@ def main() -> None:
             type="primary",
             disabled=not video_url.strip() or not api_ready,
         ):
-            _run_discovery(
-                video_url.strip(),
-                "youtube",
-                settings,
-                moment_mix=moment_mix,
-                force_retranscribe=force_retranscribe,
-            )
+            _queue_discovery(video_url.strip(), "youtube", video_url.strip()[:50])
 
     with tab_local:
         uploaded_file = st.file_uploader(
@@ -664,28 +728,13 @@ def main() -> None:
                 settings.inputs_dir,
                 ffprobe_bin=settings.resolve_ffprobe_bin(),
             )
-            _run_discovery(
-                str(saved.local_path),
-                "local",
-                settings,
-                moment_mix=moment_mix,
-                force_retranscribe=force_retranscribe,
-            )
+            _queue_discovery(str(saved.local_path), "local", saved.title[:50])
 
     if not api_ready:
         st.info(
             "Isi `GEMINI_API_KEY` di `.env` (dan restart Streamlit) "
             "untuk mengaktifkan tombol analisis AI."
         )
-
-    active_manifest: ClipManifest | None = st.session_state.get("active_manifest")
-    active_manifest_path: Path | None = st.session_state.get("active_manifest_path")
-    if active_manifest is not None:
-        _render_manifest_review(active_manifest, active_manifest_path, settings)
-
-    render_result: PipelineResult | None = st.session_state.get("render_result")
-    if render_result is not None and render_result.clips:
-        _render_outputs(render_result)
 
 
 if __name__ == "__main__":

@@ -124,7 +124,53 @@ def test_select_clips_falls_back_to_secondary_model_on_503() -> None:
     assert candidates[0].title == "Fallback Berhasil"
     assert attempted_models == [
         "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ]
+
+
+def test_select_clips_sticky_fallback_persists_across_chunks() -> None:
+    from dataclasses import replace
+
+    attempted_models: list[str] = []
+    fake_payload = LLMClipSelectionResponse(
+        clips=[
+            LLMClipItem(
+                title="Sticky OK",
+                hook_line="Cepat tanpa ngulang 503.",
+                start_seconds=5.0,
+                end_seconds=30.0,
+                reason="Sticky fallback.",
+                hook_score=8,
+                retention_score=8,
+                completeness_score=8,
+            )
+        ]
+    ).model_dump_json()
+
+    class FlakyInteractions:
+        def create(self, **kwargs):
+            model = kwargs["model"]
+            attempted_models.append(model)
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("Error code: 503 - service_unavailable")
+            return SimpleNamespace(output_text=fake_payload)
+
+    fake_client = SimpleNamespace(interactions=FlakyInteractions())
+    base = Settings.load(env_file=Path("nonexistent.env"))
+    settings = replace(base, transcript_chunk_minutes=1.0, transcript_chunk_overlap_minutes=0.0)
+    transcript = Transcript(
+        language="id",
+        segments=[
+            TranscriptSegment(start=0.0, end=55.0, text="Menit pertama."),
+            TranscriptSegment(start=65.0, end=115.0, text="Menit kedua."),
+        ],
+    )
+
+    select_clips(transcript, settings, client=fake_client, retry_delay_seconds=0.0)
+    # Chunk 1 fails primary once -> switches to fallback; Chunk 2 goes directly to fallback!
+    assert attempted_models == [
         "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
         "gemini-3.5-flash-lite",
     ]
 
