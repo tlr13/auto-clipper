@@ -10,7 +10,13 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from auto_clipper.config import Settings
-from auto_clipper.models import ClipCandidate, Transcript, VideoSource, format_timestamp
+from auto_clipper.models import (
+    ClipCandidate,
+    MomentMix,
+    Transcript,
+    VideoSource,
+    format_timestamp,
+)
 from auto_clipper.postprocess import chunk_transcript, extract_heatmap_peaks
 
 ProgressCallback = Callable[[str], None]
@@ -160,13 +166,43 @@ def _filter_source_for_window(
         for pt in video_source.heatmap
         if pt.end_time > window_start and pt.start_time < window_end
     ]
-    return video_source.model_copy(update={"chapters": chapters, "heatmap": heatmap})
+    excitement_peaks = [
+        pt
+        for pt in video_source.excitement_peaks
+        if pt.end_time > window_start and pt.start_time < window_end
+    ]
+    return video_source.model_copy(
+        update={
+            "chapters": chapters,
+            "heatmap": heatmap,
+            "excitement_peaks": excitement_peaks,
+        }
+    )
+
+
+_MOMENT_MIX_GUIDANCE: dict[MomentMix, str] = {
+    "action": (
+        "Curation mode: ACTION / STREAMER HYPE. Strongly prioritize explosive reactions, "
+        "shouts, jumpscares, hilarious chaos, dramatic turnarounds, and moments overlapping "
+        "audio excitement spikes or YouTube Most Replayed peaks."
+    ),
+    "dialogue": (
+        "Curation mode: DIALOGUE / PODCAST / STORY. Strongly prioritize compelling storytelling, "
+        "sharp arguments, counter-intuitive insights, humor/punchlines, and self-contained "
+        "explanations with a crisp opening hook."
+    ),
+    "balanced": (
+        "Curation mode: BALANCED. Blend high-energy emotional/hype moments with strong "
+        "storytelling, punchlines, and standalone insights."
+    ),
+}
 
 
 def build_analysis_prompt(
     transcript: Transcript,
     *,
     video_source: VideoSource | None = None,
+    moment_mix: MomentMix = "balanced",
     min_duration_seconds: int = 15,
     max_duration_seconds: int = 60,
     max_clips: int = 5,
@@ -175,6 +211,7 @@ def build_analysis_prompt(
     sections: list[str] = [
         f"Select up to {max_clips} standalone viral highlight clips lasting between "
         f"{min_duration_seconds} and {max_duration_seconds} seconds.",
+        _MOMENT_MIX_GUIDANCE.get(moment_mix, _MOMENT_MIX_GUIDANCE["balanced"]),
         (
             "Scoring rubric (1-10 each):\n"
             "- hook_score: Strength of the first 3 seconds (curiosity, bold claim, emotion).\n"
@@ -214,6 +251,17 @@ def build_analysis_prompt(
                 "not mandatory if purely sponsor/intro):\n" + peak_lines
             )
 
+        if video_source.excitement_peaks:
+            excite_lines = "\n".join(
+                f"- {format_timestamp(pt.start_time)} ({pt.start_time:.1f}s, "
+                f"excitement={pt.score:.2f}, jump=+{pt.loudness_jump_db:.1f}dB)"
+                for pt in video_source.excitement_peaks
+            )
+            sections.append(
+                "Audio excitement spikes (sudden loudness jumps & raised voice 2-4 kHz — "
+                "great indicator of shouts, laughter, or hype reactions):\n" + excite_lines
+            )
+
     sections.append("Timestamped transcript:\n" + transcript.to_timestamped_text())
     return "\n\n".join(sections)
 
@@ -223,6 +271,7 @@ def select_clips(
     settings: Settings,
     *,
     video_source: VideoSource | None = None,
+    moment_mix: MomentMix | None = None,
     max_clips: int | None = None,
     min_duration_seconds: int | None = None,
     max_duration_seconds: int | None = None,
@@ -237,6 +286,11 @@ def select_clips(
     target_max = max_clips or settings.default_max_clips
     min_dur = min_duration_seconds or settings.default_min_clip_seconds
     max_dur = max_duration_seconds or settings.default_max_clip_seconds
+    active_mix: MomentMix = moment_mix or (
+        settings.default_moment_mix  # type: ignore[assignment]
+        if settings.default_moment_mix in {"balanced", "action", "dialogue"}
+        else "balanced"
+    )
 
     genai_client = client
     if genai_client is None:
@@ -274,6 +328,7 @@ def select_clips(
         prompt = build_analysis_prompt(
             chunk,
             video_source=window_source,
+            moment_mix=active_mix,
             min_duration_seconds=min_dur,
             max_duration_seconds=max_dur,
             max_clips=target_max,

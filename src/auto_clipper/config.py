@@ -77,12 +77,17 @@ class Settings:
     gemini_api_key: str
     gemini_model: str
     gemini_fallback_model: str
+    audio_first_youtube: bool
+    prefer_youtube_captions: bool
+    enable_audio_excitement: bool
+    default_moment_mix: str
     whisper_model: str
     whisper_device: str
     whisper_compute_type: str
     whisper_vad_filter: bool
     whisper_word_timestamps: bool
     ffmpeg_bin: str
+    use_hardware_encoder: bool
     audio_loudnorm: bool
     default_min_clip_seconds: int
     default_max_clip_seconds: int
@@ -113,12 +118,17 @@ class Settings:
             gemini_fallback_model=os.getenv(
                 "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
             ).strip(),
+            audio_first_youtube=_env_bool("AUDIO_FIRST_YOUTUBE", True),
+            prefer_youtube_captions=_env_bool("PREFER_YOUTUBE_CAPTIONS", True),
+            enable_audio_excitement=_env_bool("ENABLE_AUDIO_EXCITEMENT", True),
+            default_moment_mix=os.getenv("DEFAULT_MOMENT_MIX", "balanced").strip().lower(),
             whisper_model=os.getenv("WHISPER_MODEL", "small").strip(),
             whisper_device=os.getenv("WHISPER_DEVICE", "auto").strip(),
             whisper_compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8").strip(),
             whisper_vad_filter=_env_bool("WHISPER_VAD_FILTER", True),
             whisper_word_timestamps=_env_bool("WHISPER_WORD_TIMESTAMPS", True),
             ffmpeg_bin=os.getenv("FFMPEG_BIN", "ffmpeg").strip(),
+            use_hardware_encoder=_env_bool("USE_HARDWARE_ENCODER", True),
             audio_loudnorm=_env_bool("AUDIO_LOUDNORM", True),
             default_min_clip_seconds=int(os.getenv("DEFAULT_MIN_CLIP_SECONDS", "15")),
             default_max_clip_seconds=int(os.getenv("DEFAULT_MAX_CLIP_SECONDS", "60")),

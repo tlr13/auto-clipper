@@ -9,7 +9,7 @@ Implements battle-tested techniques from production auto-clippers:
 
 from __future__ import annotations
 
-from auto_clipper.models import ClipCandidate, HeatmapPoint, Transcript
+from auto_clipper.models import ClipCandidate, ExcitementPeak, HeatmapPoint, Transcript
 
 
 def extract_heatmap_peaks(
@@ -49,6 +49,24 @@ def compute_heatmap_overlap(
     overlapping = [
         pt.value
         for pt in heatmap
+        if pt.end_time > start_seconds and pt.start_time < end_seconds
+    ]
+    if not overlapping:
+        return 0.0
+    return round(max(overlapping), 3)
+
+
+def compute_excitement_overlap(
+    start_seconds: float,
+    end_seconds: float,
+    excitement_peaks: list[ExcitementPeak],
+) -> float | None:
+    """Return the maximum audio excitement score overlapping `[start_seconds, end_seconds]`."""
+    if not excitement_peaks:
+        return None
+    overlapping = [
+        pt.score
+        for pt in excitement_peaks
         if pt.end_time > start_seconds and pt.start_time < end_seconds
     ]
     if not overlapping:
@@ -174,15 +192,24 @@ def deduplicate_and_rank_clips(
     max_clips: int = 5,
     iou_threshold: float = 0.35,
     heatmap: list[HeatmapPoint] | None = None,
+    excitement_peaks: list[ExcitementPeak] | None = None,
 ) -> list[ClipCandidate]:
-    """Filter invalid durations, attach heatmap overlap, deduplicate overlaps, and rank."""
+    """Filter invalid durations, attach heatmap/excitement overlap, deduplicate, and rank."""
     enriched: list[ClipCandidate] = []
     for clip in candidates:
         if clip.duration_seconds < min_duration or clip.duration_seconds > max_duration:
             continue
+        updates: dict[str, float | None] = {}
         if heatmap and clip.heatmap_score is None:
-            score = compute_heatmap_overlap(clip.start_seconds, clip.end_seconds, heatmap)
-            clip = clip.model_copy(update={"heatmap_score": score})
+            updates["heatmap_score"] = compute_heatmap_overlap(
+                clip.start_seconds, clip.end_seconds, heatmap
+            )
+        if excitement_peaks and clip.excitement_score is None:
+            updates["excitement_score"] = compute_excitement_overlap(
+                clip.start_seconds, clip.end_seconds, excitement_peaks
+            )
+        if updates:
+            clip = clip.model_copy(update=updates)
         enriched.append(clip)
 
     enriched.sort(key=lambda c: (c.overall_score, c.hook_score), reverse=True)

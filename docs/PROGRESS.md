@@ -3,47 +3,49 @@
 Dokumen ini menjadi *source of truth* status project agar perpindahan sesi atau device bersama Antigravity selalu mulus.
 
 ## Status Saat Ini
-- **Fase Aktif:** Phase 1 (MVP End-to-End Pipeline) — **Selesai & Terverifikasi**
-- **Langkah Berikutnya:** Isi `GEMINI_API_KEY` di `.env`, uji coba end-to-end dengan video YouTube/lokal lewat Streamlit (`streamlit run app/ui.py`), lalu lanjut ke Phase 2 (9:16 smart crop / subtitle karaoke `.ass`) jika diperlukan.
+- **Fase Aktif:** Phase 2 (NeonClipping-Inspired Speed, Viral Discovery, & 9:16 Studio) — **Selesai & Terverifikasi**
+- **Langkah Berikutnya:** Uji coba memotong video nyata dari tab **Cari Video Viral** / **URL Video** di Streamlit (`http://localhost:8501`), atau tambah fitur lanjutan (local preference learning `feedback.jsonl`, auto-facecam YuNet ONNX, atau batch scheduler).
 
 ---
 
 ## Roadmap
 
 ### Phase 0 — Fondasi, Portabilitas, & Praktik Terbaik Auto-Clipping
-- [x] Tentukan arsitektur Hybrid AI (Python + Streamlit + Whisper lokal + Gemini API + FFmpeg)
-- [x] Siapkan struktur folder modular (`src/auto_clipper/`, `app/`, `tests/`, `docs/`, `data/`)
-- [x] Siapkan `pyproject.toml`, `.env.example`, dan `.gitignore`
-- [x] Siapkan `AGENTS.md`, `README.md`, `docs/ARCHITECTURE.md`, dan `docs/PROGRESS.md`
-- [x] Inisialisasi repositori Git lokal (`branch main`) & backup ke private repo GitHub (`tlr13/auto-clipper`)
-- [x] Buat workspace skill `.agents/skills/auto-clipping-playbook/` (playbook, resep FFmpeg, rubrik prompt)
-- [x] Terapkan optimasi inti ke arsitektur & modul deterministik:
-  - Model multi-sinyal (`Chapter`, `HeatmapPoint`, `WordTimestamp`, `ClipManifest`, multi-skor `hook/retention/completeness`)
-  - Modul `postprocess.py` (heatmap peaks, sliding-window chunking, word-boundary snapping + padding, IoU deduplication)
-  - Builder FFmpeg `cutter.py` (two-pass fast + frame-accurate seeking, `-14 LUFS` loudnorm, `+faststart`)
-  - Alur 2-tahap manifest-first di `pipeline.py` (`discover_clips` -> `render_manifest`)
+- [x] Arsitektur Hybrid AI (Python + Streamlit + Whisper lokal + Gemini API + FFmpeg)
+- [x] Struktur folder modular (`src/auto_clipper/`, `app/`, `tests/`, `docs/`, `data/`)
+- [x] `pyproject.toml`, `.env.example`, `.gitignore`, `AGENTS.md`, `README.md`
+- [x] Repositori Git & backup private GitHub (`tlr13/auto-clipper`)
+- [x] Workspace skill `.agents/skills/auto-clipping-playbook/`
 
 ### Phase 1 — MVP End-to-End Pipeline
-- [x] Install FFmpeg (`v9.1`) di device & buat virtual environment `.venv` (`pip install -e ".[dev]"`)
-- [x] Implementasi `ingest.py` (`yt-dlp` untuk download YouTube + ekstrak `heatmap` & `chapters` + cache video + dukungan file lokal & `ffprobe`)
-- [x] Implementasi `transcribe.py` (`faster-whisper` dengan ekstraksi audio 16 kHz mono WAV, `vad_filter=True`, `word_timestamps=True`, dan caching JSON)
-- [x] Implementasi `analyze.py` (Gemini Interactions API `google-genai >= 3.5.0`, `gemini-4-hydrogen`, structured JSON output, sliding-window chunking + filter chapter/heatmap per jendela)
-- [x] Implementasi eksekusi `cutter.py` menjalankan `build_ffmpeg_cut_command()` via `subprocess.run` (lulus smoke test FFmpeg asli)
-- [x] Hubungkan alur 2-tahap ke `app/ui.py` (Tahap 1 manifest -> review/edit timestamp & checkbox + muat riwayat manifest -> Tahap 2 render, preview `st.video`, & tombol unduh)
-- [x] Jalankan seluruh unit test (`pytest`: 20 passed) & linter (`ruff`: 0 errors)
+- [x] Install FFmpeg (`v9.1`), `.venv`, dan `pip install -e ".[dev]"`
+- [x] `ingest.py` (`yt-dlp` YouTube + `heatmap` & `chapters` + local file & `ffprobe`)
+- [x] `transcribe.py` (`faster-whisper` Silero VAD + `word_timestamps` + cache JSON)
+- [x] `analyze.py` (Gemini Interactions API `gemini-4-hydrogen` + auto-retry & fallback `gemini-3.5-flash-lite` + structured JSON + sliding-window chunking)
+- [x] `cutter.py` (hybrid two-pass accurate FFmpeg seeking + `-14 LUFS` loudnorm + `+faststart`)
+- [x] `pipeline.py` & `app/ui.py` (manifest-first 2 tahap)
 
-### Phase 2 — Peningkatan Kualitas & Fitur Lanjutan (Opsional)
-- [ ] Auto-crop vertikal 9:16 (MediaPipe face/speaker tracking + steady center fallback)
-- [ ] Auto-subtitle karaoke `.ass` berbasis `word_timestamps` dengan UI safe zones
-- [ ] Preset prompt kustom (podcast, gaming, edukasi, review)
-- [ ] Batch processing & riwayat job lokal
+### Phase 2 — Speed Engine, Viral Discovery, & 9:16 Studio (Paket 1–3)
+- [x] **Paket 1 — Speed & Smart Signals:**
+  - Mode **Audio-First** (`ingest_youtube(..., audio_only=True)`) + **Partial HD Section Download** (`download_video_section` via `yt-dlp` `download_ranges`) saat render
+  - Pengambil **YouTube Word-Timed Captions (`json3`) instan** (`captions_yt.py`) sebelum fallback ke `faster-whisper`
+  - **Audio Excitement Detector** (`excitement.py`: loudness jump vs 2-minute baseline + 2–4 kHz raised-voice energy via `numpy`)
+  - **Moment Mix Presets** (`Action / Streamer`, `Dialogue / Podcast`, `Balanced`) di `analyze.py` & UI
+  - **Hardware FFmpeg Encoder Auto-Detect** (`encoders.py`: probe `h264_nvenc` / `h264_qsv` / `h264_amf` + safe fallback `libx264`)
+- [x] **Paket 2 — Viral Video Auto-Discovery:**
+  - Modul `discover.py` + tab **Cari Video Viral** di `app/ui.py` (preset Streamer Global seperti IShowSpeed/Kai Cenat/CaseOh, Streamer ID, Podcast ID/Global, dan custom query/channel URL dengan skor *Viral Velocity* `views/jam` + opsional cek heatmap)
+- [x] **Paket 3 — Shorts / TikTok / Reels 9:16 Studio:**
+  - Modul `styling.py` dengan layout `1080x1920` (**Blurred Fill**, **Full Center Crop**, **Split Facecam + Gameplay** 4 sudut)
+  - **Opening Hook Banner** kontras di bagian atas klip + **Word-by-Word Karaoke Subtitles (`.ass`)** dengan 4 tema (`Hormozi`, `MrBeast`, `Neon`, `Clean`) menghormati UI *safe zone*
+
+### Phase 3 — Eksplorasi Masa Depan (Opsional)
+- [ ] Local preference learning (`data/feedback.jsonl` rating 1–5 bintang untuk adaptasi bobot skor)
+- [ ] Auto-detect kotak facecam dinamis (YuNet ONNX CPU ringan)
+- [ ] Dukungan LLM lokal alternatif (Ollama) sebagai opsi tambahan selain Gemini
 
 ---
 
 ## Log Keputusan Teknis
-- **2026-12-07:** Memilih Python 3.11+ dengan `src/` layout dan `Streamlit` sebagai Web UI lokal awal agar cepat dikembangkan, ringan tanpa butuh Node.js, dan mudah diganti/ditambah API nanti.
-- **2026-12-07:** Memilih arsitektur Hybrid AI: `faster-whisper` lokal untuk transkripsi hemat biaya + `google-genai` (`gemini-4-hydrogen`, Interactions API) untuk penalaran & pemilihan momen terbaik.
-- **2026-12-07:** Seluruh path diselesaikan secara relatif terhadap root project (`PROJECT_ROOT`) agar project 100% portabel antar-folder dan antar-device; di Windows `config.resolve_binary()` juga membaca live User/Machine PATH registry agar tool baru dari `winget` (seperti FFmpeg) langsung terdeteksi tanpa restart terminal.
-- **2026-12-07:** Mengadopsi praktik terbaik auto-clipper open-source ke dalam `.agents/skills/auto-clipping-playbook/` dan kode inti: YouTube native `heatmap` + `chapters` dari `yt-dlp`, Silero VAD + `word_timestamps`, arsitektur manifest-first 2-tahap, sliding-window chunking, boundary snapping + padding, serta two-pass accurate FFmpeg seeking + `-14 LUFS` loudnorm.
-- **2026-12-07:** Menggunakan skema terpisah `LLMClipSelectionResponse` di `analyze.py` agar Gemini hanya menghasilkan field editorial (tanpa field state lokal/UI seperti `selected` atau `heatmap_score`), divalidasi langsung terhadap `google-genai 3.7.0`.
-- **2026-12-07:** Menambahkan retry otomatis & fallback model (`GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite`) di `analyze.py` agar lonjakan trafik sementara (`503/429`) pada `gemini-4-hydrogen` tidak memutus pipeline.
+- **2026-12-07:** Memilih Python 3.11+ dengan `src/` layout dan `Streamlit` sebagai Web UI lokal yang modular dan portabel.
+- **2026-12-07:** Menggunakan `google-genai` (>= 3.5.0) Interactions API dengan `gemini-4-hydrogen` + retry otomatis & fallback `gemini-3.5-flash-lite` untuk mengatasi lonjakan trafik 503/429.
+- **2026-12-07:** Mengadopsi ide terkuat dari `iamajmeena/neonclipping` ke arsitektur modular kita: Audio-First + partial video download, YouTube `json3` word-timed captions sebelum Whisper, Audio Excitement (loudness jump + 2–4 kHz), Moment Mix, GPU encoder auto-detect, serta render 9:16 + opening hook banner + word-by-word karaoke `.ass` (semuanya via `libass` agar bebas bug font path lintas OS).

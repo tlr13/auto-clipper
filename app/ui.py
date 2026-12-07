@@ -1,4 +1,4 @@
-"""Streamlit local Web UI for Auto Clipper (Manifest-First 2-Stage Workflow)."""
+"""Streamlit local Web UI for Auto Clipper (All-in-One: Discovery + Audio-First + 9:16 Studio)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,21 @@ from pathlib import Path
 import streamlit as st
 
 from auto_clipper.config import Settings
+from auto_clipper.discover import DISCOVERY_PRESETS, discover_viral_videos
+from auto_clipper.encoders import detect_video_encoder
 from auto_clipper.ingest import save_uploaded_bytes
-from auto_clipper.models import ClipCandidate, ClipManifest, PipelineResult, format_timestamp
+from auto_clipper.models import (
+    CaptionStyle,
+    ClipCandidate,
+    ClipManifest,
+    DiscoveredVideo,
+    FacecamPosition,
+    LayoutMode,
+    MomentMix,
+    PipelineResult,
+    RenderOptions,
+    format_timestamp,
+)
 from auto_clipper.pipeline import (
     discover_clips,
     list_manifests,
@@ -26,21 +39,65 @@ st.set_page_config(
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large-v3", "distil-large-v3"]
 
+MOMENT_MIX_LABELS: dict[MomentMix, str] = {
+    "balanced": "Balanced (Campuran Cerita + Hype)",
+    "action": "Action / Streamer (Teriakan, Reaksi, Hype)",
+    "dialogue": "Dialogue / Podcast (Hook, Cerita, Insight)",
+}
 
-def _render_sidebar(base_settings: Settings) -> tuple[Settings, bool]:
-    """Render environment status, runtime overrides, and saved manifest loader."""
+LAYOUT_LABELS: dict[LayoutMode, str] = {
+    "original": "Original 16:9 (Tanpa Crop)",
+    "vertical_blur": "Vertikal 9:16 — Blurred Fill (Aman Podcast/Gameplay)",
+    "vertical_crop": "Vertikal 9:16 — Full Screen Center Crop",
+    "vertical_split": "Vertikal 9:16 — Split Facecam + Gameplay (Streamer)",
+}
+
+FACECAM_LABELS: dict[FacecamPosition, str] = {
+    "top_right": "Kanan Atas (Standar Streamer)",
+    "top_left": "Kiri Atas",
+    "bottom_right": "Kanan Bawah",
+    "bottom_left": "Kiri Bawah",
+}
+
+CAPTION_LABELS: dict[CaptionStyle, str] = {
+    "none": "Tanpa Subtitle",
+    "hormozi": "Hormozi (Kuning Aktif + Bold Besar)",
+    "mrbeast": "MrBeast (Hijau Aktif + Impact)",
+    "neon": "Neon (Cyan Glow)",
+    "clean": "Clean Modern (Emas Halus)",
+}
+
+
+def _format_views(views: int | None) -> str:
+    if views is None:
+        return "-"
+    if views >= 1_000_000:
+        return f"{views / 1_000_000:.1f}M"
+    if views >= 1_000:
+        return f"{views / 1_000:.1f}K"
+    return str(views)
+
+
+def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool]:
+    """Render environment status, Paket 1 speed/signal settings, and manifest loader."""
     status = base_settings.check_environment()
+    ffmpeg_exe = base_settings.resolve_ffmpeg_bin()
 
     with st.sidebar:
         st.header("Status Environment")
-        if status["ffmpeg_available"]:
-            st.success("FFmpeg: Siap")
+        if status["ffmpeg_available"] and ffmpeg_exe:
+            enc = detect_video_encoder(
+                ffmpeg_exe,
+                prefer_hardware=base_settings.use_hardware_encoder,
+            )
+            enc_tag = f"{enc.name} ({'GPU' if enc.is_hardware else 'CPU'})"
+            st.success(f"FFmpeg: Siap · Encoder `{enc_tag}`")
         else:
             st.error("FFmpeg: Belum ditemukan di PATH")
 
         if status["gemini_api_key_configured"]:
             fallback_info = (
-                f" -> fallback {base_settings.gemini_fallback_model}"
+                f" -> {base_settings.gemini_fallback_model}"
                 if base_settings.gemini_fallback_model
                 and base_settings.gemini_fallback_model != base_settings.gemini_model
                 else ""
@@ -50,15 +107,50 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, bool]:
             st.warning("Gemini API Key: Belum diisi di `.env`")
 
         st.divider()
-        st.subheader("Pengaturan Klip")
+        st.subheader("Mode Cepat & Sinyal (Paket 1)")
+        audio_first = st.checkbox(
+            "Audio-First (Unduh audio saja dulu)",
+            value=base_settings.audio_first_youtube,
+            help="Hemat 5-10x waktu & kuota untuk VOD/stream panjang; "
+            "saat render hanya mengunduh potongan klip terpilih.",
+        )
+        prefer_yt_captions = st.checkbox(
+            "YouTube Captions Instan (sebelum Whisper)",
+            value=base_settings.prefer_youtube_captions,
+            help="Ambil word-timed captions bawaan YouTube (~2 detik); "
+            "otomatis fallback ke faster-whisper jika tidak tersedia.",
+        )
+        enable_excitement = st.checkbox(
+            "Audio Excitement Detector",
+            value=base_settings.enable_audio_excitement,
+            help="Deteksi lonjakan volume & teriakan 2-4 kHz (sangat efektif untuk streamer).",
+        )
 
+        mix_options: list[MomentMix] = ["balanced", "action", "dialogue"]
+        default_mix: MomentMix = (
+            st.session_state.get("preferred_moment_mix")
+            or (
+                base_settings.default_moment_mix
+                if base_settings.default_moment_mix in mix_options
+                else "balanced"
+            )
+        )
+        moment_mix: MomentMix = st.selectbox(
+            "Mode Kurasi (Moment Mix)",
+            options=mix_options,
+            index=mix_options.index(default_mix),
+            format_func=lambda m: MOMENT_MIX_LABELS[m],
+        )
+
+        st.divider()
+        st.subheader("Pengaturan Klip")
         default_whisper_idx = (
             WHISPER_MODELS.index(base_settings.whisper_model)
             if base_settings.whisper_model in WHISPER_MODELS
             else 2
         )
         whisper_model = st.selectbox(
-            "Model Whisper Lokal",
+            "Model Whisper Lokal (Fallback)",
             options=WHISPER_MODELS,
             index=default_whisper_idx,
         )
@@ -115,13 +207,17 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, bool]:
 
     runtime_settings = replace(
         base_settings,
+        audio_first_youtube=audio_first,
+        prefer_youtube_captions=prefer_yt_captions,
+        enable_audio_excitement=enable_excitement,
+        default_moment_mix=moment_mix,
         whisper_model=whisper_model,
         default_min_clip_seconds=int(min_clip),
         default_max_clip_seconds=int(max_clip),
         default_max_clips=int(max_clips),
         audio_loudnorm=audio_loudnorm,
     )
-    return runtime_settings, force_retranscribe
+    return runtime_settings, moment_mix, force_retranscribe
 
 
 def _run_discovery(
@@ -129,6 +225,7 @@ def _run_discovery(
     source_type: str,
     settings: Settings,
     *,
+    moment_mix: MomentMix,
     force_retranscribe: bool,
 ) -> None:
     """Execute Stage 1 (Discover) inside a live Streamlit status container."""
@@ -138,6 +235,7 @@ def _run_discovery(
                 source_input,
                 source_type,  # type: ignore[arg-type]
                 settings,
+                moment_mix=moment_mix,
                 force_retranscribe=force_retranscribe,
                 progress_callback=lambda msg: st.write(f"• {msg}"),
             )
@@ -154,27 +252,151 @@ def _run_discovery(
             st.error(str(exc))
 
 
+def _render_viral_discovery_tab(
+    settings: Settings,
+    moment_mix: MomentMix,
+    force_retranscribe: bool,
+    api_ready: bool,
+) -> None:
+    """Render Paket 2: Viral Video Auto-Discovery tab."""
+    st.caption(
+        "Cari video/VOD yang sedang naik cepat berdasarkan **Viral Velocity (views/jam)**, "
+        "durasi ideal, dan opsi cek *Most Replayed heatmap*."
+    )
+
+    preset_keys = [*DISCOVERY_PRESETS.keys(), "custom"]
+    selected_preset = st.selectbox(
+        "Pilih Preset Niche / Streamer",
+        options=preset_keys,
+        format_func=lambda k: (
+            DISCOVERY_PRESETS[k].label
+            if k in DISCOVERY_PRESETS
+            else "Custom — Ketik Kata Kunci atau URL Channel YouTube"
+        ),
+    )
+
+    custom_input = ""
+    if selected_preset == "custom":
+        custom_input = st.text_input(
+            "Kata kunci pencarian atau URL Channel (pisahkan koma jika lebih dari satu)",
+            placeholder="Contoh: IShowSpeed stream, https://www.youtube.com/@IShowSpeed/streams",
+        )
+    else:
+        preset = DISCOVERY_PRESETS[selected_preset]
+        st.caption(f"Query aktif: `{'`, `'.join(preset.queries)}`")
+
+    opt_col1, opt_col2, opt_col3 = st.columns([1, 1, 1])
+    with opt_col1:
+        min_minutes = st.number_input("Durasi minimal (menit)", min_value=1, max_value=60, value=5)
+    with opt_col2:
+        max_results = st.slider("Jumlah rekomendasi", min_value=3, max_value=15, value=8)
+    with opt_col3:
+        probe_heatmap = st.checkbox(
+            "Cek Heatmap Top 3 (lebih detail)",
+            value=False,
+            help="Mengecek ketersediaan grafik Most Replayed & umur pasti pada 3 video teratas.",
+        )
+
+    can_search = selected_preset != "custom" or bool(custom_input.strip())
+    if st.button("Cari Video Berpotensi Viral", type="primary", disabled=not can_search):
+        targets = (
+            [t.strip() for t in custom_input.split(",") if t.strip()]
+            if selected_preset == "custom"
+            else list(DISCOVERY_PRESETS[selected_preset].queries)
+        )
+        with st.status("Memindai kandidat video viral...", expanded=True) as search_box:
+            try:
+                found = discover_viral_videos(
+                    targets,
+                    per_query_limit=6,
+                    max_results=int(max_results),
+                    min_duration_seconds=int(min_minutes) * 60,
+                    probe_heatmap_top_k=3 if probe_heatmap else 0,
+                    progress_callback=lambda msg: st.write(f"• {msg}"),
+                )
+                st.session_state["discovered_videos"] = found
+                if selected_preset in DISCOVERY_PRESETS:
+                    st.session_state["preferred_moment_mix"] = DISCOVERY_PRESETS[
+                        selected_preset
+                    ].default_moment_mix
+                search_box.update(
+                    label=f"Ditemukan {len(found)} kandidat video berpotensi viral!",
+                    state="complete",
+                    expanded=False,
+                )
+            except Exception as exc:
+                search_box.update(label="Pencarian gagal", state="error", expanded=True)
+                st.error(str(exc))
+
+    discovered: list[DiscoveredVideo] = st.session_state.get("discovered_videos") or []
+    if discovered:
+        st.markdown(f"#### Hasil Rekomendasi ({len(discovered)} Video)")
+        cols = st.columns(2)
+        for idx, vid in enumerate(discovered):
+            with cols[idx % 2]:
+                with st.container(border=True):
+                    if vid.thumbnail_url:
+                        st.image(vid.thumbnail_url, use_container_width=True)
+                    st.markdown(f"**{idx + 1}. {vid.title}**")
+                    dur_label = (
+                        format_timestamp(vid.duration_seconds) if vid.duration_seconds else "-"
+                    )
+                    hm_badge = (
+                        " · Heatmap: Ada"
+                        if vid.has_heatmap is True
+                        else (" · Heatmap: Tidak" if vid.has_heatmap is False else "")
+                    )
+                    vph_str = (
+                        f" · `{_format_views(int(vid.views_per_hour))}/jam`"
+                        if vid.views_per_hour > 0
+                        else ""
+                    )
+                    st.caption(
+                        f"{vid.channel} · Durasi `{dur_label}` · "
+                        f"Views `{_format_views(vid.view_count)}`"
+                        f"{vph_str} · **Viral Score `{vid.viral_score}/100`**{hm_badge}"
+                    )
+                    if st.button(
+                        "Pilih & Analisis Klip Video Ini",
+                        key=f"pick_viral_{idx}_{vid.video_id}",
+                        type="primary",
+                        disabled=not api_ready,
+                        use_container_width=True,
+                    ):
+                        _run_discovery(
+                            vid.url,
+                            "youtube",
+                            settings,
+                            moment_mix=moment_mix,
+                            force_retranscribe=force_retranscribe,
+                        )
+
+
 def _render_manifest_review(
     manifest: ClipManifest,
     manifest_path: Path | None,
     settings: Settings,
 ) -> None:
-    """Render Stage 2 review/edit cards and trigger FFmpeg rendering."""
+    """Render Stage 2 review/edit cards + Paket 3 9:16 layout/caption studio."""
     st.divider()
-    st.subheader("Tahap 2: Review Manifest & Render Klip")
+    st.subheader("Tahap 2: Review Manifest, Gaya 9:16, & Render Klip")
 
     meta_cols = st.columns(4)
-    meta_cols[0].metric("Judul Sumber", manifest.source.title[:36])
-    meta_cols[1].metric(
-        "Durasi Video",
+    meta_cols[0].metric("Judul Sumber", manifest.source.title[:34])
+    dur_text = (
         format_timestamp(manifest.source.duration_seconds)
         if manifest.source.duration_seconds
-        else "-",
+        else "-"
     )
-    meta_cols[2].metric("Kandidat Klip", len(manifest.candidates))
+    mode_text = "Audio-First" if manifest.source.is_audio_only else "Full Video"
+    meta_cols[1].metric("Durasi & Mode", f"{dur_text} ({mode_text})")
+    meta_cols[2].metric(
+        "Transkrip & Mix",
+        f"{manifest.source.transcript_source or 'whisper'} · {manifest.moment_mix}",
+    )
     meta_cols[3].metric(
-        "Sinyal YouTube",
-        f"{len(manifest.source.heatmap)} heatmap / {len(manifest.source.chapters)} chapter",
+        "Sinyal Deteksi",
+        f"{len(manifest.source.heatmap)} hm · {len(manifest.source.excitement_peaks)} audio",
     )
 
     if not manifest.candidates:
@@ -198,15 +420,16 @@ def _render_manifest_review(
                     key=f"{manifest_key_prefix}_sel_{idx}",
                 )
             with top_right:
-                heatmap_badge = (
-                    f" | Heatmap `{clip.heatmap_score:.2f}`"
-                    if clip.heatmap_score is not None
-                    else ""
-                )
+                extras: list[str] = []
+                if clip.heatmap_score is not None:
+                    extras.append(f"HM `{clip.heatmap_score:.2f}`")
+                if clip.excitement_score is not None:
+                    extras.append(f"Hype `{clip.excitement_score:.2f}`")
+                extra_txt = f" | {' · '.join(extras)}" if extras else ""
                 st.markdown(
-                    f"**Skor Total: `{clip.overall_score}/10`** "
-                    f"(Hook `{clip.hook_score}` · Retention `{clip.retention_score}` · "
-                    f"Complete `{clip.completeness_score}`{heatmap_badge})"
+                    f"**Skor: `{clip.overall_score}/10`** "
+                    f"(Hook `{clip.hook_score}` · Ret `{clip.retention_score}` · "
+                    f"Comp `{clip.completeness_score}`{extra_txt})"
                 )
 
             if clip.hook_line:
@@ -253,6 +476,62 @@ def _render_manifest_review(
                         )
                     )
 
+    # Paket 3: Output Styling Studio (9:16 Layout + Opening Hook Banner + Karaoke Captions)
+    with st.expander(
+        "Gaya Output Shorts / TikTok / Reels (9:16, Hook Banner, Subtitle Karaoke)",
+        expanded=True,
+    ):
+        s_col1, s_col2, s_col3 = st.columns(3)
+        with s_col1:
+            layout_mode: LayoutMode = st.selectbox(
+                "Layout Video",
+                options=["vertical_blur", "vertical_split", "vertical_crop", "original"],
+                format_func=lambda m: LAYOUT_LABELS[m],
+            )
+            facecam_pos: FacecamPosition = "top_right"
+            if layout_mode == "vertical_split":
+                facecam_pos = st.selectbox(
+                    "Posisi Facecam Streamer",
+                    options=["top_right", "top_left", "bottom_right", "bottom_left"],
+                    format_func=lambda p: FACECAM_LABELS[p],
+                )
+        with s_col2:
+            caption_style: CaptionStyle = st.selectbox(
+                "Subtitle Karaoke Word-by-Word",
+                options=["hormozi", "mrbeast", "neon", "clean", "none"],
+                format_func=lambda c: CAPTION_LABELS[c],
+            )
+            words_per_cap = st.slider(
+                "Kata per baris subtitle",
+                min_value=1,
+                max_value=5,
+                value=3,
+                disabled=caption_style == "none",
+            )
+        with s_col3:
+            show_hook = st.checkbox(
+                "Tampilkan Opening Hook Banner",
+                value=True,
+                help="Menampilkan judul pancingan kontras di bagian atas klip pada detik awal.",
+            )
+            hook_seconds = st.slider(
+                "Durasi Hook Banner (detik)",
+                min_value=2.0,
+                max_value=10.0,
+                value=4.5,
+                step=0.5,
+                disabled=not show_hook,
+            )
+
+    render_options = RenderOptions(
+        layout=layout_mode,
+        facecam_position=facecam_pos,
+        caption_style=caption_style,
+        show_opening_hook=show_hook,
+        opening_hook_seconds=float(hook_seconds),
+        words_per_caption=int(words_per_cap),
+    )
+
     updated_manifest = manifest.model_copy(update={"candidates": updated_candidates})
     selected_count = sum(1 for c in updated_manifest.candidates if c.selected)
 
@@ -275,7 +554,7 @@ def _render_manifest_review(
         ):
             st.session_state["active_manifest"] = updated_manifest
             with st.status(
-                f"Tahap 2: Merender {selected_count} klip dengan FFmpeg...",
+                f"Tahap 2: Merender {selected_count} klip ({LAYOUT_LABELS[layout_mode]})...",
                 expanded=True,
             ) as render_box:
                 try:
@@ -283,6 +562,7 @@ def _render_manifest_review(
                         updated_manifest,
                         settings,
                         manifest_path=manifest_path,
+                        render_options=render_options,
                         progress_callback=lambda msg: st.write(f"• {msg}"),
                     )
                     st.session_state["render_result"] = result
@@ -325,32 +605,45 @@ def _render_outputs(result: PipelineResult) -> None:
 def main() -> None:
     base_settings = Settings.load()
     base_settings.ensure_directories()
-    settings, force_retranscribe = _render_sidebar(base_settings)
+    settings, moment_mix, force_retranscribe = _render_sidebar(base_settings)
     env_status = settings.check_environment()
+    api_ready = env_status["gemini_api_key_configured"]
 
     st.title("🎬 Auto Clipper")
     st.caption(
-        "Hybrid AI Video Clipper — Local Whisper (Silero VAD + Word Timestamps) "
-        "+ Gemini Multi-Signal Analysis + Frame-Accurate FFmpeg"
+        "Audio-First Hybrid AI Clipper — YouTube Captions / Whisper VAD + "
+        "Audio Excitement + Gemini 4 + 9:16 Karaoke Studio"
     )
 
-    st.subheader("Tahap 1: Pilih Sumber Video & Analisis AI")
-    tab_youtube, tab_local = st.tabs(["YouTube URL (+ Heatmap)", "Video Lokal"])
+    st.subheader("Tahap 1: Cari Video Viral atau Pilih Sumber")
+    tab_discover, tab_url, tab_local = st.tabs(
+        [
+            "🔍 Cari Video Viral (Auto Discovery)",
+            "🔗 URL Video (YouTube / Twitch / Kick)",
+            "📁 Video Lokal",
+        ]
+    )
 
-    with tab_youtube:
-        youtube_url = st.text_input(
-            "Masukkan URL YouTube",
+    with tab_discover:
+        _render_viral_discovery_tab(settings, moment_mix, force_retranscribe, api_ready)
+
+    with tab_url:
+        video_url = st.text_input(
+            "Masukkan URL YouTube, Twitch, atau Kick",
             placeholder="https://www.youtube.com/watch?v=...",
         )
         if st.button(
-            "Tahap 1: Analisis & Cari Klip dari YouTube",
+            "Tahap 1: Analisis & Cari Klip (Audio-First)"
+            if settings.audio_first_youtube
+            else "Tahap 1: Analisis & Cari Klip (Full Video)",
             type="primary",
-            disabled=not youtube_url.strip() or not env_status["gemini_api_key_configured"],
+            disabled=not video_url.strip() or not api_ready,
         ):
             _run_discovery(
-                youtube_url.strip(),
+                video_url.strip(),
                 "youtube",
                 settings,
+                moment_mix=moment_mix,
                 force_retranscribe=force_retranscribe,
             )
 
@@ -362,7 +655,7 @@ def main() -> None:
         if st.button(
             "Tahap 1: Analisis & Cari Klip dari Video Lokal",
             type="primary",
-            disabled=uploaded_file is None or not env_status["gemini_api_key_configured"],
+            disabled=uploaded_file is None or not api_ready,
         ):
             assert uploaded_file is not None
             saved = save_uploaded_bytes(
@@ -375,13 +668,14 @@ def main() -> None:
                 str(saved.local_path),
                 "local",
                 settings,
+                moment_mix=moment_mix,
                 force_retranscribe=force_retranscribe,
             )
 
-    if not env_status["gemini_api_key_configured"]:
+    if not api_ready:
         st.info(
-            "Salin `.env.example` menjadi `.env` lalu isi `GEMINI_API_KEY` "
-            "(dan restart Streamlit) untuk mengaktifkan tombol analisis AI."
+            "Isi `GEMINI_API_KEY` di `.env` (dan restart Streamlit) "
+            "untuk mengaktifkan tombol analisis AI."
         )
 
     active_manifest: ClipManifest | None = st.session_state.get("active_manifest")

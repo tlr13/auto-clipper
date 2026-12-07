@@ -12,6 +12,7 @@ from auto_clipper.cutter import (
     cut_clips,
     sanitize_filename,
 )
+from auto_clipper.encoders import CPU_X264
 from auto_clipper.models import ClipCandidate
 
 
@@ -52,6 +53,10 @@ def test_cut_clips_renders_only_selected_candidates(monkeypatch, tmp_path: Path)
 
     settings = Settings.load(env_file=Path("nonexistent.env"))
     monkeypatch.setattr("auto_clipper.cutter.ensure_ffmpeg_available", lambda _s: "ffmpeg")
+    monkeypatch.setattr(
+        "auto_clipper.cutter.detect_video_encoder",
+        lambda _exe, prefer_hardware=True: CPU_X264,
+    )
 
     invoked_cmds: list[list[str]] = []
 
@@ -93,6 +98,10 @@ def test_cut_clips_raises_helpful_error_when_ffmpeg_fails(monkeypatch, tmp_path:
     source_video.write_bytes(b"video")
     settings = Settings.load(env_file=Path("nonexistent.env"))
     monkeypatch.setattr("auto_clipper.cutter.ensure_ffmpeg_available", lambda _s: "ffmpeg")
+    monkeypatch.setattr(
+        "auto_clipper.cutter.detect_video_encoder",
+        lambda _exe, prefer_hardware=True: CPU_X264,
+    )
     monkeypatch.setattr(
         "auto_clipper.cutter.subprocess.run",
         lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout="", stderr="Invalid codec"),

@@ -8,6 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 SourceType = Literal["youtube", "local"]
+MomentMix = Literal["balanced", "action", "dialogue"]
+LayoutMode = Literal["original", "vertical_crop", "vertical_blur", "vertical_split"]
+FacecamPosition = Literal["top_left", "top_right", "bottom_left", "bottom_right", "auto"]
+CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
 
 
 def format_timestamp(seconds: float) -> str:
@@ -36,8 +40,18 @@ class HeatmapPoint(BaseModel):
     value: float = Field(..., ge=0.0, le=1.0)
 
 
+class ExcitementPeak(BaseModel):
+    """An audio excitement spike (loudness jump + 2-4 kHz raised voice energy)."""
+
+    start_time: float = Field(..., ge=0.0)
+    end_time: float = Field(..., ge=0.0)
+    score: float = Field(..., ge=0.0, le=1.0)
+    loudness_jump_db: float = 0.0
+    voice_energy_ratio: float = 0.0
+
+
 class VideoSource(BaseModel):
-    """Represents an ingested source video and optional multi-signal metadata."""
+    """Represents an ingested source media and optional multi-signal metadata."""
 
     source_type: SourceType
     original_input: str
@@ -45,12 +59,15 @@ class VideoSource(BaseModel):
     title: str
     video_id: str | None = None
     duration_seconds: float | None = None
+    is_audio_only: bool = False
+    transcript_source: str | None = None
     chapters: list[Chapter] = Field(default_factory=list)
     heatmap: list[HeatmapPoint] = Field(default_factory=list)
+    excitement_peaks: list[ExcitementPeak] = Field(default_factory=list)
 
 
 class WordTimestamp(BaseModel):
-    """Word-level timing emitted by faster-whisper (`word_timestamps=True`)."""
+    """Word-level timing emitted by YouTube json3 captions or faster-whisper."""
 
     start: float = Field(..., ge=0.0)
     end: float = Field(..., ge=0.0)
@@ -129,6 +146,12 @@ class ClipCandidate(BaseModel):
         le=1.0,
         description="Optional YouTube Most Replayed overlap score (0.0-1.0).",
     )
+    excitement_score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional audio loudness/raised-voice excitement overlap score (0.0-1.0).",
+    )
     selected: bool = Field(
         default=True,
         description="Whether this candidate is approved for FFmpeg rendering.",
@@ -146,14 +169,17 @@ class ClipCandidate(BaseModel):
 
     @property
     def overall_score(self) -> float:
-        """Weighted editorial score plus optional audience replay bonus (max 10.0)."""
+        """Weighted editorial score plus optional audience replay & excitement bonuses."""
         base = (
             0.45 * self.hook_score
             + 0.30 * self.retention_score
             + 0.25 * self.completeness_score
         )
-        bonus = self.heatmap_score if self.heatmap_score is not None else 0.0
-        return round(min(10.0, base + bonus), 2)
+        heatmap_bonus = self.heatmap_score if self.heatmap_score is not None else 0.0
+        excitement_bonus = (
+            0.6 * self.excitement_score if self.excitement_score is not None else 0.0
+        )
+        return round(min(10.0, base + heatmap_bonus + excitement_bonus), 2)
 
 
 class ClipSelectionResponse(BaseModel):
@@ -167,7 +193,19 @@ class ClipManifest(BaseModel):
 
     source: VideoSource
     transcript_path: Path
+    moment_mix: MomentMix = "balanced"
     candidates: list[ClipCandidate] = Field(default_factory=list)
+
+
+class RenderOptions(BaseModel):
+    """Visual framing, opening hook banner, and karaoke caption options for rendering."""
+
+    layout: LayoutMode = "original"
+    facecam_position: FacecamPosition = "top_right"
+    caption_style: CaptionStyle = "none"
+    show_opening_hook: bool = False
+    opening_hook_seconds: float = Field(default=4.5, ge=1.0, le=15.0)
+    words_per_caption: int = Field(default=3, ge=1, le=6)
 
 
 class RenderedClip(BaseModel):
@@ -185,3 +223,20 @@ class PipelineResult(BaseModel):
     transcript_path: Path
     manifest_path: Path | None = None
     clips: list[RenderedClip] = Field(default_factory=list)
+
+
+class DiscoveredVideo(BaseModel):
+    """A viral candidate video returned by Auto Video Discovery."""
+
+    video_id: str
+    title: str
+    url: str
+    channel: str
+    thumbnail_url: str | None = None
+    duration_seconds: float | None = None
+    view_count: int | None = None
+    upload_date: str | None = None
+    age_hours: float | None = None
+    views_per_hour: float = 0.0
+    viral_score: float = 0.0
+    has_heatmap: bool | None = None

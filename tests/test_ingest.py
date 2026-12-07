@@ -93,3 +93,45 @@ def test_ingest_youtube_uses_cache_and_parses_heatmap(monkeypatch, tmp_path: Pat
     assert len(source.chapters) == 1
     assert len(source.heatmap) == 1
     assert source.heatmap[0].value == 0.95
+    assert source.is_audio_only is False
+
+
+def test_ingest_youtube_audio_only_uses_audio_cache(monkeypatch, tmp_path: Path) -> None:
+    out_dir = tmp_path / "inputs"
+    out_dir.mkdir()
+    cached_audio = out_dir / "stream99_audio.m4a"
+    cached_audio.write_bytes(b"cached-m4a")
+
+    extract_calls: list[bool] = []
+
+    class FakeYoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            extract_calls.append(download)
+            return {
+                "id": "stream99",
+                "title": "IShowSpeed Live Stream",
+                "duration": 5400,
+            }
+
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL))
+
+    source = ingest_youtube(
+        "https://youtube.com/watch?v=stream99",
+        out_dir,
+        audio_only=True,
+    )
+    assert extract_calls == [False]
+    assert source.local_path == cached_audio
+    assert source.is_audio_only is True

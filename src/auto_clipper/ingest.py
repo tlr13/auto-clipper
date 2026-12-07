@@ -1,4 +1,4 @@
-"""Video ingestion module for YouTube URLs (with heatmap & chapters) and local files."""
+"""Video & audio-first ingestion for YouTube/Twitch/Kick URLs and local files."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _notify(cb: ProgressCallback | None, message: str) -> None:
 
 
 def probe_video_duration(video_path: Path, *, ffprobe_bin: str | None = None) -> float | None:
-    """Return video duration in seconds via `ffprobe`, or None if unavailable."""
+    """Return media duration in seconds via `ffprobe`, or None if unavailable."""
     probe_exe = ffprobe_bin or resolve_binary("ffprobe")
     if not probe_exe or not video_path.is_file():
         return None
@@ -82,9 +82,18 @@ def parse_heatmap(raw_heatmap: list[dict[str, Any]] | None) -> list[HeatmapPoint
 
 
 def _find_cached_video(output_dir: Path, video_id: str) -> Path | None:
-    """Return an existing downloaded video file matching `video_id` if present."""
+    """Return an existing downloaded full video file matching `video_id` if present."""
     for ext in ("mp4", "mkv", "webm", "mov"):
         candidate = output_dir / f"{video_id}.{ext}"
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+    return None
+
+
+def _find_cached_audio(output_dir: Path, video_id: str) -> Path | None:
+    """Return an existing downloaded audio-only file matching `video_id` if present."""
+    for ext in ("m4a", "webm", "opus", "mp3", "wav", "ogg"):
+        candidate = output_dir / f"{video_id}_audio.{ext}"
         if candidate.is_file() and candidate.stat().st_size > 0:
             return candidate
     return None
@@ -94,13 +103,14 @@ def ingest_youtube(
     url: str,
     output_dir: Path,
     *,
+    audio_only: bool = False,
     ffmpeg_bin: str | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> VideoSource:
-    """Download a YouTube video into `output_dir` and extract chapters & heatmap."""
+    """Ingest a YouTube/Twitch/Kick URL, optionally downloading audio-only for fast discovery."""
     cleaned_url = url.strip()
     if not cleaned_url:
-        raise ValueError("YouTube URL cannot be empty.")
+        raise ValueError("Video URL cannot be empty.")
 
     try:
         import yt_dlp
@@ -120,12 +130,12 @@ def ingest_youtube(
     if resolved_ffmpeg:
         base_opts["ffmpeg_location"] = str(Path(resolved_ffmpeg).parent)
 
-    _notify(progress_callback, "Mengambil metadata YouTube (judul, chapters, heatmap)...")
+    _notify(progress_callback, "Mengambil metadata video (judul, chapters, heatmap)...")
     with yt_dlp.YoutubeDL(base_opts) as ydl:
         info = ydl.extract_info(cleaned_url, download=False)
 
     if not isinstance(info, dict):
-        raise RuntimeError(f"Failed to extract YouTube metadata for URL: {cleaned_url}")
+        raise RuntimeError(f"Failed to extract video metadata for URL: {cleaned_url}")
 
     video_id = str(info.get("id") or "youtube_video")
     title = str(info.get("title") or video_id).strip()
@@ -133,15 +143,44 @@ def ingest_youtube(
     chapters = parse_chapters(info.get("chapters"))
     heatmap = parse_heatmap(info.get("heatmap"))
 
-    cached_path = _find_cached_video(output_dir, video_id)
-    if cached_path is not None:
-        _notify(progress_callback, f"Video sudah ada di cache lokal: {cached_path.name}")
-        local_path = cached_path
+    cached_video = _find_cached_video(output_dir, video_id)
+    is_audio_result = False
+
+    if cached_video is not None:
+        _notify(progress_callback, f"Video sudah ada di cache lokal: {cached_video.name}")
+        local_path = cached_video
+        is_audio_result = False
+    elif audio_only:
+        cached_audio = _find_cached_audio(output_dir, video_id)
+        if cached_audio is not None:
+            _notify(progress_callback, f"Audio sudah ada di cache lokal: {cached_audio.name}")
+            local_path = cached_audio
+            is_audio_result = True
+        else:
+            _notify(
+                progress_callback,
+                f"Mode Audio-First: mengunduh audio ringan saja untuk '{title}'...",
+            )
+            audio_opts: dict[str, Any] = {
+                **base_opts,
+                "format": "bestaudio[ext=m4a]/bestaudio/best",
+                "outtmpl": str(output_dir / "%(id)s_audio.%(ext)s"),
+            }
+            with yt_dlp.YoutubeDL(audio_opts) as ydl:
+                dl_info = ydl.extract_info(cleaned_url, download=True)
+                prepared = Path(ydl.prepare_filename(dl_info))
+
+            local_path = _find_cached_audio(output_dir, video_id) or prepared
+            if not local_path.is_file():
+                raise FileNotFoundError(
+                    f"yt-dlp audio download finished but file was not found in {output_dir}"
+                )
+            is_audio_result = True
     else:
-        _notify(progress_callback, f"Mengunduh video YouTube: {title}...")
+        _notify(progress_callback, f"Mengunduh video penuh: {title}...")
         download_opts: dict[str, Any] = {
             **base_opts,
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "merge_output_format": "mp4",
             "outtmpl": str(output_dir / "%(id)s.%(ext)s"),
         }
@@ -156,6 +195,7 @@ def ingest_youtube(
             raise FileNotFoundError(
                 f"yt-dlp finished but output video was not found in {output_dir}"
             )
+        is_audio_result = False
 
     if duration is None:
         duration = probe_video_duration(local_path)
@@ -167,9 +207,80 @@ def ingest_youtube(
         title=title,
         video_id=video_id,
         duration_seconds=duration,
+        is_audio_only=is_audio_result,
         chapters=chapters,
         heatmap=heatmap,
     )
+
+
+def download_video_section(
+    url: str,
+    start_seconds: float,
+    end_seconds: float,
+    output_dir: Path,
+    *,
+    section_stem: str = "section",
+    margin_seconds: float = 4.0,
+    video_duration: float | None = None,
+    ffmpeg_bin: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> tuple[Path, float]:
+    """Download ONLY a targeted `[start - margin, end + margin]` HD video slice via yt-dlp.
+
+    Returns `(downloaded_path, actual_section_start_offset)` so FFmpeg can trim
+    frame-accurately relative to the downloaded section start.
+    """
+    if end_seconds <= start_seconds:
+        raise ValueError("end_seconds must be strictly greater than start_seconds.")
+
+    try:
+        import yt_dlp
+        from yt_dlp.utils import download_range_func
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "yt-dlp is not installed. Run `pip install -e .[dev]` in your virtual environment."
+        ) from exc
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dl_start = max(0.0, start_seconds - max(0.0, margin_seconds))
+    dl_end = end_seconds + max(0.0, margin_seconds)
+    if video_duration is not None and video_duration > 0:
+        dl_end = min(video_duration, dl_end)
+
+    resolved_ffmpeg = resolve_binary(ffmpeg_bin or "ffmpeg")
+    target_template = str(output_dir / f"{section_stem}.%(ext)s")
+
+    opts: dict[str, Any] = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "merge_output_format": "mp4",
+        "outtmpl": target_template,
+        "download_ranges": download_range_func(None, [(dl_start, dl_end)]),
+        "force_keyframes_at_cuts": True,
+        "overwrites": True,
+    }
+    if resolved_ffmpeg:
+        opts["ffmpeg_location"] = str(Path(resolved_ffmpeg).parent)
+
+    _notify(
+        progress_callback,
+        f"Mengunduh potongan video HD ({dl_start:.1f}s - {dl_end:.1f}s) tanpa unduh video utuh...",
+    )
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        dl_info = ydl.extract_info(url.strip(), download=True)
+        prepared = Path(ydl.prepare_filename(dl_info))
+
+    for ext in ("mp4", "mkv", "webm"):
+        cand = output_dir / f"{section_stem}.{ext}"
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand, dl_start
+
+    if prepared.is_file():
+        return prepared, dl_start
+
+    raise FileNotFoundError(f"yt-dlp section download did not produce a file in {output_dir}")
 
 
 def ingest_local_file(
@@ -197,6 +308,7 @@ def ingest_local_file(
         title=destination.stem,
         video_id=destination.stem,
         duration_seconds=duration,
+        is_audio_only=False,
     )
 
 
@@ -224,4 +336,5 @@ def save_uploaded_bytes(
         title=destination.stem,
         video_id=destination.stem,
         duration_seconds=duration,
+        is_audio_only=False,
     )
