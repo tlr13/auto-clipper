@@ -23,6 +23,46 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def resolve_binary(binary_name: str) -> str | None:
+    """Resolve an executable in PATH, as a direct path, or via live Windows registry PATH."""
+    found = shutil.which(binary_name)
+    if found:
+        return found
+
+    candidate = Path(binary_name)
+    if candidate.is_file():
+        return str(candidate)
+
+    # On Windows, freshly winget-installed tools update User/Machine PATH in the
+    # registry before already-running terminals inherit the new PATH.
+    if os.name == "nt":
+        import winreg
+
+        registry_paths: list[str] = []
+        for root, subkey in (
+            (winreg.HKEY_CURRENT_USER, r"Environment"),
+            (
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+        ):
+            try:
+                with winreg.OpenKey(root, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, "Path")
+                    if isinstance(val, str) and val:
+                        registry_paths.append(val)
+            except OSError:
+                continue
+
+        if registry_paths:
+            merged_path = os.pathsep.join(registry_paths)
+            resolved = shutil.which(binary_name, path=merged_path)
+            if resolved:
+                return resolved
+
+    return None
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime settings loaded from environment variables and `.env`."""
@@ -87,6 +127,21 @@ class Settings:
             ),
         )
 
+    def resolve_ffmpeg_bin(self) -> str | None:
+        """Return resolved FFmpeg executable path if installed, else None."""
+        return resolve_binary(self.ffmpeg_bin)
+
+    def resolve_ffprobe_bin(self) -> str | None:
+        """Return resolved FFprobe executable path if installed, else None."""
+        resolved_ffmpeg = self.resolve_ffmpeg_bin()
+        if resolved_ffmpeg:
+            ffmpeg_path = Path(resolved_ffmpeg)
+            probe_name = "ffprobe.exe" if ffmpeg_path.suffix.lower() == ".exe" else "ffprobe"
+            sibling = ffmpeg_path.with_name(probe_name)
+            if sibling.is_file():
+                return str(sibling)
+        return resolve_binary("ffprobe")
+
     def ensure_directories(self) -> None:
         """Create required working data directories if they do not exist."""
         for directory in (
@@ -100,9 +155,7 @@ class Settings:
 
     def check_environment(self) -> dict[str, bool]:
         """Return readiness status for external tools and credentials."""
-        ffmpeg_found = (
-            shutil.which(self.ffmpeg_bin) is not None or Path(self.ffmpeg_bin).is_file()
-        )
+        ffmpeg_found = self.resolve_ffmpeg_bin() is not None
         has_api_key = bool(
             self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here"
         )

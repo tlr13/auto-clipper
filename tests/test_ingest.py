@@ -1,0 +1,95 @@
+"""Tests for YouTube metadata/heatmap parsing and local file ingestion."""
+
+from pathlib import Path
+
+from auto_clipper.ingest import (
+    ingest_local_file,
+    ingest_youtube,
+    parse_chapters,
+    parse_heatmap,
+    save_uploaded_bytes,
+)
+
+
+def test_parse_chapters_and_heatmap_handle_valid_and_clamped_values() -> None:
+    chapters = parse_chapters(
+        [
+            {"start_time": 0, "end_time": 60, "title": "Intro"},
+            {"start_time": 60, "end_time": 180, "title": ""},  # skipped
+        ]
+    )
+    assert len(chapters) == 1
+    assert chapters[0].title == "Intro"
+
+    heatmap = parse_heatmap(
+        [
+            {"start_time": 10, "end_time": 20, "value": 1.4},
+            {"start_time": 20, "end_time": 30, "value": -0.2},
+        ]
+    )
+    assert len(heatmap) == 2
+    assert heatmap[0].value == 1.0
+    assert heatmap[1].value == 0.0
+
+
+def test_ingest_local_file_and_save_uploaded_bytes(tmp_path: Path) -> None:
+    src_file = tmp_path / "sample.mp4"
+    src_file.write_bytes(b"fake-video-bytes")
+    out_dir = tmp_path / "inputs"
+
+    source = ingest_local_file(src_file, out_dir, ffprobe_bin="nonexistent_ffprobe")
+    assert source.source_type == "local"
+    assert source.local_path == out_dir / "sample.mp4"
+    assert source.local_path.read_bytes() == b"fake-video-bytes"
+
+    uploaded = save_uploaded_bytes(
+        "upload_demo.mp4",
+        b"uploaded-bytes",
+        out_dir,
+        ffprobe_bin="nonexistent_ffprobe",
+    )
+    assert uploaded.local_path == out_dir / "upload_demo.mp4"
+    assert uploaded.title == "upload_demo"
+
+
+def test_ingest_youtube_uses_cache_and_parses_heatmap(monkeypatch, tmp_path: Path) -> None:
+    out_dir = tmp_path / "inputs"
+    out_dir.mkdir()
+    cached = out_dir / "abc123.mp4"
+    cached.write_bytes(b"cached-mp4")
+
+    extract_calls: list[bool] = []
+
+    class FakeYoutubeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            extract_calls.append(download)
+            return {
+                "id": "abc123",
+                "title": "Podcast Episode 1",
+                "duration": 600,
+                "chapters": [{"start_time": 0, "end_time": 300, "title": "Main Topic"}],
+                "heatmap": [{"start_time": 120, "end_time": 135, "value": 0.95}],
+            }
+
+    import sys
+    import types
+
+    fake_mod = types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
+    monkeypatch.setitem(sys.modules, "yt_dlp", fake_mod)
+
+    source = ingest_youtube("https://youtube.com/watch?v=abc123", out_dir)
+    assert extract_calls == [False]  # Skipped download because cached file exists
+    assert source.local_path == cached
+    assert source.title == "Podcast Episode 1"
+    assert len(source.chapters) == 1
+    assert len(source.heatmap) == 1
+    assert source.heatmap[0].value == 0.95
