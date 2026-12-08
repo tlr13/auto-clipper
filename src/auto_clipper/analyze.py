@@ -78,6 +78,7 @@ def _is_transient_api_error(exc: Exception) -> bool:
             "service_unavailable",
             "high demand",
             "resource_exhausted",
+            "rate limit",
             "temporarily unavailable",
             "overloaded",
             "timed out",
@@ -86,7 +87,14 @@ def _is_transient_api_error(exc: Exception) -> bool:
     )
 
 
-EXTRA_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemma-4-31b-it")
+EXTRA_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
+    "gemma-4-31b-it",
+)
 
 
 def _create_interaction_with_fallback(

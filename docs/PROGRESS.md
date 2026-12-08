@@ -37,7 +37,7 @@ Dokumen ini menjadi *source of truth* status project agar perpindahan sesi atau 
 - [x] **Paket 3 — Shorts / TikTok / Reels 9:16 Studio:**
   - Modul `styling.py` dengan layout `1080x1920` (**Blurred Fill** bebas artefak hijau via `gblur`, **Full Center Crop**, **Split Facecam + Gameplay** 6 posisi termasuk `mid_left`/`mid_right`)
   - **Opening Hook Banner** tersinkron `PTS=0` + **Word-by-Word Karaoke Subtitles (`.ass`)** dengan pemecahan tanda baca alami dan 4 tema (`Hormozi`, `MrBeast`, `Neon`, `Clean`)
-  - **Generator Caption Siap Upload** (`social.py`): generate judul & deskripsi **YouTube Shorts**, **TikTok**, dan **IG/FB Reels** lengkap dengan tombol Copy 1-klik di UI serta ekspor otomatis file `.caption.txt` di samping `.mp4`
+  - **Generator Caption Siap Upload** (`social.py`): generate judul & deskripsi **YouTube Shorts**, **TikTok**, dan **IG/FB Reels** lengkap dengan tombol Copy 1-klik di UI, rantai auto-fallback 8 lapis model modern (`gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-3.8-flash` → `gemini-3.1-flash-lite` → `gemma-4-31b-it`), simpan parsial otomatis per batch, serta sinkronisasi `.caption.txt` di samping `.mp4`
 
 ### Phase 3 — Eksplorasi Masa Depan (Opsional)
 - [ ] Local preference learning (`data/feedback.jsonl` rating 1–5 bintang untuk adaptasi bobot skor)

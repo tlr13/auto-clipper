@@ -157,17 +157,20 @@ def generate_social_captions(
     settings: Settings,
     *,
     only_selected: bool = True,
+    skip_existing: bool = False,
     language: CaptionLanguage = "auto",
     creator_credit: str = "",
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
+    on_batch_complete: Callable[[ClipManifest], None] | None = None,
     retry_delay_seconds: float = 2.0,
 ) -> ClipManifest:
     """Generate ready-to-upload social captions for clips in `manifest` in batched Gemini calls."""
     target_indices = [
         idx
         for idx, clip in enumerate(manifest.candidates)
-        if (not only_selected) or clip.selected
+        if ((not only_selected) or clip.selected)
+        and ((not skip_existing) or clip.social_caption is None)
     ]
     if not target_indices:
         return manifest
@@ -255,6 +258,9 @@ def generate_social_captions(
                     update={"social_caption": pack}
                 )
 
+        if on_batch_complete is not None:
+            on_batch_complete(manifest.model_copy(update={"candidates": list(updated_candidates)}))
+
     _notify(progress_callback, "Caption siap upload selesai dibuat untuk seluruh klip terpilih.")
     return manifest.model_copy(update={"candidates": updated_candidates})
 
@@ -270,6 +276,24 @@ def save_caption_sidecar(clip_mp4_path: Path, candidate: ClipCandidate) -> Path 
         encoding="utf-8",
     )
     return sidecar
+
+
+def sync_existing_caption_sidecars(manifest: ClipManifest, output_dir: Path) -> list[Path]:
+    """Write `.caption.txt` sidecars next to already-rendered `.mp4` files for this manifest."""
+    if not output_dir.is_dir():
+        return []
+    stem = manifest.source.video_id or manifest.source.local_path.stem
+    selected_clips = [c for c in manifest.candidates if c.selected]
+    written: list[Path] = []
+    for idx, clip in enumerate(selected_clips, start=1):
+        if clip.social_caption is None:
+            continue
+        pattern = f"{stem}_clip{idx:02d}_*.mp4"
+        for mp4_file in sorted(output_dir.glob(pattern)):
+            sidecar = save_caption_sidecar(mp4_file, clip)
+            if sidecar is not None:
+                written.append(sidecar)
+    return written
 
 
 def export_manifest_captions(manifest: ClipManifest, output_dir: Path) -> Path:

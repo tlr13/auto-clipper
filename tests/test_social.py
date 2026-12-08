@@ -18,6 +18,7 @@ from auto_clipper.social import (
     export_manifest_captions,
     generate_social_captions,
     save_caption_sidecar,
+    sync_existing_caption_sidecars,
 )
 
 
@@ -140,3 +141,87 @@ def test_generate_social_captions_batches_normalizes_and_exports(tmp_path: Path)
     combined = export_manifest_captions(updated, tmp_path / "out")
     assert combined.is_file()
     assert "CLIP #1: Fan Gives Away A Rolex" in combined.read_text(encoding="utf-8")
+
+
+def test_social_captions_multi_tier_fallback_checkpoint_and_sidecar_sync(tmp_path: Path) -> None:
+    manifest = _sample_manifest(tmp_path)
+    # Mark both clips selected so we can test skip_existing and sidecar sync
+    both_selected = manifest.model_copy(
+        update={
+            "candidates": [
+                manifest.candidates[0],
+                manifest.candidates[1].model_copy(update={"selected": True}),
+            ]
+        }
+    )
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    called_models: list[str] = []
+
+    fake_json = _LLMCaptionBatchResponse(
+        captions=[
+            _LLMCaptionItem(
+                clip_index=1,
+                youtube_title="Clip 1 Title",
+                youtube_description="Desc 1 #shorts",
+                tiktok_caption="TT 1",
+                reels_caption="IG 1",
+                hashtags=["#clip1"],
+            ),
+            _LLMCaptionItem(
+                clip_index=2,
+                youtube_title="Clip 2 Title",
+                youtube_description="Desc 2 #shorts",
+                tiktok_caption="TT 2",
+                reels_caption="IG 2",
+                hashtags=["#clip2"],
+            ),
+        ]
+    ).model_dump_json()
+
+    class DeepFallbackInteractions:
+        def create(self, **kwargs):
+            called_models.append(kwargs["model"])
+            if kwargs["model"] in {"gemini-4-hydrogen", "gemini-3.5-flash-lite"}:
+                raise RuntimeError("503 service_unavailable: high demand")
+            return SimpleNamespace(output_text=fake_json)
+
+    checkpoints: list[int] = []
+    updated = generate_social_captions(
+        both_selected,
+        settings,
+        only_selected=True,
+        client=SimpleNamespace(interactions=DeepFallbackInteractions()),
+        on_batch_complete=lambda m: checkpoints.append(
+            sum(1 for c in m.candidates if c.social_caption is not None)
+        ),
+        retry_delay_seconds=0.0,
+    )
+
+    assert called_models == ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.6-flash"]
+    assert checkpoints == [2]
+
+    # Calling again with skip_existing=True should perform zero API calls
+    before_count = len(called_models)
+    skipped = generate_social_captions(
+        updated,
+        settings,
+        only_selected=True,
+        skip_existing=True,
+        client=SimpleNamespace(interactions=DeepFallbackInteractions()),
+        retry_delay_seconds=0.0,
+    )
+    assert len(called_models) == before_count
+    assert skipped.candidates[0].social_caption is not None
+
+    # Syncing sidecars next to pre-rendered mp4 files
+    out_dir = tmp_path / "rendered"
+    out_dir.mkdir()
+    mp4_1 = out_dir / "demo1_clip01_00-00-10_00-00-25.mp4"
+    mp4_2 = out_dir / "demo1_clip02_00-00-50_00-01-10.mp4"
+    mp4_1.write_bytes(b"fake")
+    mp4_2.write_bytes(b"fake")
+
+    synced = sync_existing_caption_sidecars(updated, out_dir)
+    assert len(synced) == 2
+    assert mp4_1.with_suffix(".caption.txt").is_file()
+    assert mp4_2.with_suffix(".caption.txt").is_file()

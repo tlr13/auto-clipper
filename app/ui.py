@@ -32,7 +32,11 @@ from auto_clipper.pipeline import (
     render_manifest,
     save_manifest,
 )
-from auto_clipper.social import export_manifest_captions, generate_social_captions
+from auto_clipper.social import (
+    export_manifest_captions,
+    generate_social_captions,
+    sync_existing_caption_sidecars,
+)
 
 st.set_page_config(
     page_title="Auto Clipper",
@@ -41,11 +45,19 @@ st.set_page_config(
 )
 
 WHISPER_MODELS = ["tiny", "base", "small", "medium", "large-v3", "distil-large-v3"]
-GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-4-argon"]
+GEMINI_MODELS = [
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-4-argon",
+]
 
 GEMINI_MODEL_LABELS: dict[str, str] = {
-    "gemini-4-hydrogen": "gemini-4-hydrogen (Seimbang, auto-fallback cepat)",
-    "gemini-3.5-flash-lite": "gemini-3.5-flash-lite (Tercepat & Paling Stabil)",
+    "gemini-4-hydrogen": "gemini-4-hydrogen (Seimbang, auto-fallback 8 lapis)",
+    "gemini-3.5-flash-lite": "gemini-3.5-flash-lite (Tercepat & Hemat)",
+    "gemini-3.6-flash": "gemini-3.6-flash (Cepat & Sangat Stabil)",
+    "gemini-3.5-flash": "gemini-3.5-flash (Stabil & Tajam)",
     "gemini-4-argon": "gemini-4-argon (Reasoning Lebih Dalam)",
 }
 
@@ -510,50 +522,98 @@ def _render_manifest_review(
                 placeholder="Contoh: @IShowSpeed atau Kai Cenat",
                 key="social_creator_credit",
             )
+        gen_selected_count = sum(1 for c in manifest.candidates if c.selected)
+        missing_selected_count = sum(
+            1 for c in manifest.candidates if c.selected and c.social_caption is None
+        )
+        has_partial_captions = 0 < missing_selected_count < gen_selected_count
+        overwrite_existing = False
+        if has_partial_captions:
+            overwrite_existing = st.checkbox(
+                "Timpa caption yang sudah ada (buat ulang semua)",
+                value=False,
+                key="social_overwrite_existing",
+            )
+        target_cap_count = (
+            gen_selected_count
+            if (overwrite_existing or not has_partial_captions)
+            else missing_selected_count
+        )
+        btn_cap_label = (
+            f"✨ Lanjutkan Caption ({target_cap_count} Tersisa)"
+            if (has_partial_captions and not overwrite_existing)
+            else f"✨ Buat Caption ({target_cap_count} Klip Terpilih)"
+        )
+
         with cap_c3:
             st.write("")
-            gen_selected_count = sum(1 for c in manifest.candidates if c.selected)
-            if st.button(
-                f"✨ Buat Caption ({gen_selected_count} Klip Terpilih)",
+            generate_clicked = st.button(
+                btn_cap_label,
                 type="secondary",
-                disabled=not api_ready or gen_selected_count == 0,
+                disabled=not api_ready or target_cap_count == 0,
                 width="stretch",
                 key="btn_generate_social_captions",
-            ):
-                started = time.perf_counter()
-                with st.status(
-                    f"Membuat caption siap upload untuk {gen_selected_count} klip...",
-                    expanded=True,
-                ) as cap_box:
-                    try:
-                        enriched = generate_social_captions(
-                            manifest,
-                            settings,
-                            only_selected=True,
-                            language=cap_lang,
-                            creator_credit=creator_credit,
-                            progress_callback=lambda msg: st.write(
-                                f"• `[+{time.perf_counter() - started:.1f}s]` {msg}"
-                            ),
+            )
+
+        if generate_clicked:
+            started = time.perf_counter()
+            saved_batches = [0]
+
+            def _save_partial(partial_manifest: ClipManifest) -> None:
+                saved_batches[0] += 1
+                if manifest_path is not None:
+                    save_manifest(partial_manifest, manifest_path)
+                st.session_state["active_manifest"] = partial_manifest
+
+            with st.status(
+                f"Membuat caption siap upload untuk {target_cap_count} klip...",
+                expanded=True,
+            ) as cap_box:
+                try:
+                    enriched = generate_social_captions(
+                        manifest,
+                        settings,
+                        only_selected=True,
+                        skip_existing=has_partial_captions and not overwrite_existing,
+                        language=cap_lang,
+                        creator_credit=creator_credit,
+                        progress_callback=lambda msg: st.write(
+                            f"• `[+{time.perf_counter() - started:.1f}s]` {msg}"
+                        ),
+                        on_batch_complete=_save_partial,
+                    )
+                    if manifest_path is not None:
+                        save_manifest(enriched, manifest_path)
+                    export_file = export_manifest_captions(enriched, settings.outputs_dir)
+                    synced_sidecars = sync_existing_caption_sidecars(
+                        enriched, settings.outputs_dir
+                    )
+                    st.session_state["active_manifest"] = enriched
+                    sidecar_note = (
+                        f" + {len(synced_sidecars)} file `.caption.txt` di folder outputs"
+                        if synced_sidecars
+                        else ""
+                    )
+                    st.session_state["last_status_notice"] = (
+                        f"Caption siap upload selesai dibuat dalam "
+                        f"{time.perf_counter() - started:.1f} detik! "
+                        f"Tersimpan di manifest, `{export_file.name}`{sidecar_note}."
+                    )
+                    cap_box.update(
+                        label="Caption siap upload berhasil dibuat!",
+                        state="complete",
+                        expanded=False,
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    cap_box.update(label="Gagal membuat caption", state="error", expanded=True)
+                    if saved_batches[0] > 0:
+                        st.warning(
+                            "Sebagian batch caption sudah tersimpan otomatis. "
+                            "Klik tombol **Lanjutkan Caption** lagi dalam beberapa detik "
+                            "untuk menyelesaikan klip sisanya."
                         )
-                        if manifest_path is not None:
-                            save_manifest(enriched, manifest_path)
-                        export_file = export_manifest_captions(enriched, settings.outputs_dir)
-                        st.session_state["active_manifest"] = enriched
-                        st.session_state["last_status_notice"] = (
-                            f"Caption siap upload selesai dibuat dalam "
-                            f"{time.perf_counter() - started:.1f} detik! "
-                            f"Tersimpan di manifest & `{export_file.name}`."
-                        )
-                        cap_box.update(
-                            label="Caption siap upload berhasil dibuat!",
-                            state="complete",
-                            expanded=False,
-                        )
-                        st.rerun()
-                    except Exception as exc:
-                        cap_box.update(label="Gagal membuat caption", state="error", expanded=True)
-                        st.error(str(exc))
+                    st.error(str(exc))
 
         ready_captions = sum(1 for c in manifest.candidates if c.social_caption is not None)
         if ready_captions > 0:
@@ -644,7 +704,7 @@ def _render_manifest_review(
             _render_social_caption_box(
                 clip,
                 key_prefix=f"{manifest_key_prefix}_clip{idx + 1:02d}",
-                expanded=False,
+                expanded=(idx == 0),
             )
 
     # Paket 3: Output Styling Studio (9:16 Layout + Opening Hook Banner + Karaoke Captions)
