@@ -13,6 +13,7 @@ from auto_clipper.discover import DISCOVERY_PRESETS, discover_viral_videos
 from auto_clipper.encoders import detect_video_encoder
 from auto_clipper.ingest import save_uploaded_bytes
 from auto_clipper.models import (
+    CaptionLanguage,
     CaptionStyle,
     ClipCandidate,
     ClipManifest,
@@ -31,6 +32,7 @@ from auto_clipper.pipeline import (
     render_manifest,
     save_manifest,
 )
+from auto_clipper.social import export_manifest_captions, generate_social_captions
 
 st.set_page_config(
     page_title="Auto Clipper",
@@ -76,6 +78,49 @@ CAPTION_LABELS: dict[CaptionStyle, str] = {
     "neon": "Neon (Cyan Glow)",
     "clean": "Clean Modern (Emas Halus)",
 }
+
+CAPTION_LANG_LABELS: dict[CaptionLanguage, str] = {
+    "auto": "Otomatis (Ikuti bahasa video)",
+    "en": "English (Target Global / US)",
+    "id": "Bahasa Indonesia",
+}
+
+
+def _render_social_caption_box(
+    clip: ClipCandidate,
+    *,
+    key_prefix: str,
+    expanded: bool = False,
+) -> None:
+    """Display copy-ready YouTube Shorts, TikTok, and IG/FB Reels captions for a clip."""
+    pack = clip.social_caption
+    if pack is None:
+        return
+
+    with st.expander(
+        "📋 Caption Siap Upload (YouTube Shorts · TikTok · IG/FB Reels)",
+        expanded=expanded,
+    ):
+        t_yt, t_tt, t_ig = st.tabs(["YouTube Shorts", "TikTok", "IG & FB Reels"])
+        with t_yt:
+            st.caption("Judul YouTube Shorts (klik ikon copy di kanan atas):")
+            st.code(pack.youtube_title, language=None)
+            st.caption("Deskripsi YouTube Shorts:")
+            st.code(pack.youtube_description, language=None)
+        with t_tt:
+            st.caption("Caption TikTok:")
+            st.code(pack.tiktok_caption, language=None)
+        with t_ig:
+            st.caption("Caption Instagram & Facebook Reels:")
+            st.code(pack.reels_caption, language=None)
+
+        st.download_button(
+            label="Unduh Caption (.txt)",
+            data=pack.to_copy_text(clip_title=clip.title).encode("utf-8"),
+            file_name=f"{key_prefix}.caption.txt",
+            mime="text/plain",
+            key=f"dl_cap_{key_prefix}",
+        )
 
 
 def _format_views(views: int | None) -> str:
@@ -447,6 +492,85 @@ def _render_manifest_review(
         )
         return
 
+    # Ready-to-upload social caption generator panel (works on new or saved manifests!)
+    api_ready = settings.check_environment()["gemini_api_key_configured"]
+    with st.container(border=True):
+        st.markdown("**✨ Generator Caption Siap Upload (YouTube Shorts · TikTok · IG/FB Reels)**")
+        cap_c1, cap_c2, cap_c3 = st.columns([2, 2, 2])
+        with cap_c1:
+            cap_lang: CaptionLanguage = st.selectbox(
+                "Bahasa Caption",
+                options=["auto", "en", "id"],
+                format_func=lambda code: CAPTION_LANG_LABELS[code],
+                key="social_caption_lang",
+            )
+        with cap_c2:
+            creator_credit = st.text_input(
+                "Credit Kreator (opsional)",
+                placeholder="Contoh: @IShowSpeed atau Kai Cenat",
+                key="social_creator_credit",
+            )
+        with cap_c3:
+            st.write("")
+            gen_selected_count = sum(1 for c in manifest.candidates if c.selected)
+            if st.button(
+                f"✨ Buat Caption ({gen_selected_count} Klip Terpilih)",
+                type="secondary",
+                disabled=not api_ready or gen_selected_count == 0,
+                width="stretch",
+                key="btn_generate_social_captions",
+            ):
+                started = time.perf_counter()
+                with st.status(
+                    f"Membuat caption siap upload untuk {gen_selected_count} klip...",
+                    expanded=True,
+                ) as cap_box:
+                    try:
+                        enriched = generate_social_captions(
+                            manifest,
+                            settings,
+                            only_selected=True,
+                            language=cap_lang,
+                            creator_credit=creator_credit,
+                            progress_callback=lambda msg: st.write(
+                                f"• `[+{time.perf_counter() - started:.1f}s]` {msg}"
+                            ),
+                        )
+                        if manifest_path is not None:
+                            save_manifest(enriched, manifest_path)
+                        export_file = export_manifest_captions(enriched, settings.outputs_dir)
+                        st.session_state["active_manifest"] = enriched
+                        st.session_state["last_status_notice"] = (
+                            f"Caption siap upload selesai dibuat dalam "
+                            f"{time.perf_counter() - started:.1f} detik! "
+                            f"Tersimpan di manifest & `{export_file.name}`."
+                        )
+                        cap_box.update(
+                            label="Caption siap upload berhasil dibuat!",
+                            state="complete",
+                            expanded=False,
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        cap_box.update(label="Gagal membuat caption", state="error", expanded=True)
+                        st.error(str(exc))
+
+        ready_captions = sum(1 for c in manifest.candidates if c.social_caption is not None)
+        if ready_captions > 0:
+            combined_txt = "\n\n".join(
+                c.social_caption.to_copy_text(clip_title=f"CLIP #{i}: {c.title}")
+                for i, c in enumerate(manifest.candidates, start=1)
+                if c.social_caption is not None
+            )
+            stem = manifest.source.video_id or manifest.source.local_path.stem
+            st.download_button(
+                label=f"📥 Unduh Semua Caption ({ready_captions} Klip) sebagai .txt",
+                data=combined_txt.encode("utf-8"),
+                file_name=f"{stem}_all_captions.txt",
+                mime="text/plain",
+                key=f"dl_all_caps_{stem}",
+            )
+
     updated_candidates: list[ClipCandidate] = []
     has_invalid_range = False
     manifest_key_prefix = manifest_path.stem if manifest_path else "active"
@@ -516,6 +640,12 @@ def _render_manifest_review(
                             }
                         )
                     )
+
+            _render_social_caption_box(
+                clip,
+                key_prefix=f"{manifest_key_prefix}_clip{idx + 1:02d}",
+                expanded=False,
+            )
 
     # Paket 3: Output Styling Studio (9:16 Layout + Opening Hook Banner + Karaoke Captions)
     with st.expander(
@@ -649,6 +779,11 @@ def _render_outputs(result: PipelineResult) -> None:
                         mime="video/mp4",
                         key=f"dl_{idx}_{rendered.output_path.name}",
                         width="stretch",
+                    )
+                    _render_social_caption_box(
+                        rendered.candidate,
+                        key_prefix=f"out_{idx}_{rendered.output_path.stem}",
+                        expanded=True,
                     )
                 else:
                     st.warning(f"File tidak ditemukan: {rendered.output_path}")

@@ -35,8 +35,9 @@ Dokumen ini menjadi *source of truth* status project agar perpindahan sesi atau 
 - [x] **Paket 2 — Viral Video Auto-Discovery:**
   - Modul `discover.py` + tab **Cari Video Viral** di `app/ui.py` (preset Streamer Global seperti IShowSpeed/Kai Cenat/CaseOh, Streamer ID, Podcast ID/Global, dan custom query/channel URL dengan skor *Viral Velocity* `views/jam` + opsional cek heatmap)
 - [x] **Paket 3 — Shorts / TikTok / Reels 9:16 Studio:**
-  - Modul `styling.py` dengan layout `1080x1920` (**Blurred Fill**, **Full Center Crop**, **Split Facecam + Gameplay** 4 sudut)
-  - **Opening Hook Banner** kontras di bagian atas klip + **Word-by-Word Karaoke Subtitles (`.ass`)** dengan 4 tema (`Hormozi`, `MrBeast`, `Neon`, `Clean`) menghormati UI *safe zone*
+  - Modul `styling.py` dengan layout `1080x1920` (**Blurred Fill** bebas artefak hijau via `gblur`, **Full Center Crop**, **Split Facecam + Gameplay** 6 posisi termasuk `mid_left`/`mid_right`)
+  - **Opening Hook Banner** tersinkron `PTS=0` + **Word-by-Word Karaoke Subtitles (`.ass`)** dengan pemecahan tanda baca alami dan 4 tema (`Hormozi`, `MrBeast`, `Neon`, `Clean`)
+  - **Generator Caption Siap Upload** (`social.py`): generate judul & deskripsi **YouTube Shorts**, **TikTok**, dan **IG/FB Reels** lengkap dengan tombol Copy 1-klik di UI serta ekspor otomatis file `.caption.txt` di samping `.mp4`
 
 ### Phase 3 — Eksplorasi Masa Depan (Opsional)
 - [ ] Local preference learning (`data/feedback.jsonl` rating 1–5 bintang untuk adaptasi bobot skor)

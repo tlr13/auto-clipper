@@ -45,6 +45,7 @@ flowchart LR
 | `src/auto_clipper/postprocess.py` | Snapping batas kata/kalimat, padding napas, sliding-window chunking, overlap skor heatmap/excitement, dan deduplikasi IoU. |
 | `src/auto_clipper/encoders.py` | Auto-detect hardware H.264 encoder (`h264_nvenc`, `h264_qsv`, `h264_amf`) via micro-probe + fallback aman `libx264`. |
 | `src/auto_clipper/styling.py` | Generator filter layout vertikal `1080x1920` (`vertical_blur`, `vertical_crop`, `vertical_split` facecam+gameplay) serta script `.ass` untuk Opening Hook Banner & Karaoke word-by-word (`Hormozi`, `MrBeast`, `Neon`, `Clean`). |
+| `src/auto_clipper/social.py` | Generator caption siap upload (YouTube Shorts, TikTok, IG & FB Reels) + hashtag terarah via Gemini Interactions API beserta ekspor file `.caption.txt`. |
 | `src/auto_clipper/cutter.py` | Eksekutor pemotongan video FFmpeg *two-pass accurate seeking* + `-14 LUFS` loudnorm + `+faststart`. |
 | `src/auto_clipper/pipeline.py` | Orkestrator 2-tahap `discover_clips()` -> `render_manifest()`. |
 | `app/ui.py` | Web UI Streamlit (Tab Cari Video Viral, URL Video, Video Lokal, Panel Review Manifest, Studio 9:16, Preview & Download). |

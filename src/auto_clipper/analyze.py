@@ -86,6 +86,9 @@ def _is_transient_api_error(exc: Exception) -> bool:
     )
 
 
+EXTRA_FALLBACK_MODELS: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemma-4-31b-it")
+
+
 def _create_interaction_with_fallback(
     genai_client: Any,
     *,
@@ -93,13 +96,16 @@ def _create_interaction_with_fallback(
     fallback_model: str,
     prompt: str,
     schema: dict[str, Any],
+    system_instruction: str = SYSTEM_INSTRUCTION,
     retry_delay_seconds: float = 2.0,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[Any, str]:
     """Call Gemini Interactions API with fast-fail fallback (`(interaction, used_model)`)."""
-    models_to_try = [primary_model]
-    if fallback_model and fallback_model != primary_model:
-        models_to_try.append(fallback_model)
+    models_to_try: list[str] = [primary_model]
+    if fallback_model:
+        for candidate_model in (fallback_model, *EXTRA_FALLBACK_MODELS):
+            if candidate_model and candidate_model not in models_to_try:
+                models_to_try.append(candidate_model)
 
     last_error: Exception | None = None
     for model_idx, model_name in enumerate(models_to_try):
@@ -110,7 +116,7 @@ def _create_interaction_with_fallback(
             try:
                 interaction = genai_client.interactions.create(
                     model=model_name,
-                    system_instruction=SYSTEM_INSTRUCTION,
+                    system_instruction=system_instruction,
                     input=prompt,
                     response_format={
                         "type": "text",

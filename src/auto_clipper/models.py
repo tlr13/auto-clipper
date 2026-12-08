@@ -20,6 +20,7 @@ FacecamPosition = Literal[
     "auto",
 ]
 CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
+CaptionLanguage = Literal["auto", "en", "id"]
 
 
 def format_timestamp(seconds: float) -> str:
@@ -124,6 +125,50 @@ class Transcript(BaseModel):
         return "\n".join(lines)
 
 
+class SocialCaptionPack(BaseModel):
+    """Ready-to-upload social metadata tailored for YouTube Shorts, TikTok, and IG/FB Reels."""
+
+    youtube_title: str = Field(..., description="Punchy YouTube Shorts title (<= 90 chars).")
+    youtube_description: str = Field(
+        ...,
+        description="YouTube Shorts description with hook, creator credit, and #shorts hashtags.",
+    )
+    tiktok_caption: str = Field(
+        ...,
+        description="Scroll-stopping TikTok caption with engaging question CTA and hashtags.",
+    )
+    reels_caption: str = Field(
+        ...,
+        description="Instagram & Facebook Reels caption with clean hook, credit, and hashtags.",
+    )
+    hashtags: list[str] = Field(
+        default_factory=list,
+        description="Clean list of relevant hashtags starting with '#'.",
+    )
+
+    def to_copy_text(self, *, clip_title: str = "") -> str:
+        """Render a clean plain-text export ready to save next to the rendered MP4."""
+        tags_line = " ".join(self.hashtags)
+        sections = [
+            f"=== {clip_title} ===" if clip_title else "=== SOCIAL CAPTION PACK ===",
+            "",
+            "[YOUTUBE SHORTS - TITLE]",
+            self.youtube_title,
+            "",
+            "[YOUTUBE SHORTS - DESCRIPTION]",
+            self.youtube_description,
+            "",
+            "[TIKTOK CAPTION]",
+            self.tiktok_caption,
+            "",
+            "[INSTAGRAM & FACEBOOK REELS CAPTION]",
+            self.reels_caption,
+        ]
+        if tags_line:
+            sections.extend(["", "[HASHTAGS]", tags_line])
+        return "\n".join(sections).strip() + "\n"
+
+
 class ClipCandidate(BaseModel):
     """A candidate highlight clip proposed by the AI analyzer."""
 
@@ -163,6 +208,10 @@ class ClipCandidate(BaseModel):
     selected: bool = Field(
         default=True,
         description="Whether this candidate is approved for FFmpeg rendering.",
+    )
+    social_caption: SocialCaptionPack | None = Field(
+        default=None,
+        description="Optional ready-to-upload captions for YouTube Shorts, TikTok, and Reels.",
     )
 
     @model_validator(mode="after")

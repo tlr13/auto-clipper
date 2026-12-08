@@ -33,6 +33,7 @@ from auto_clipper.models import (
     Transcript,
 )
 from auto_clipper.postprocess import deduplicate_and_rank_clips, snap_and_pad_clip
+from auto_clipper.social import save_caption_sidecar
 from auto_clipper.transcribe import transcribe_video
 
 ProgressCallback = Callable[[str], None]
@@ -238,6 +239,8 @@ def render_manifest(
             cfg,
             progress_callback=progress_callback,
         )
+        for rendered in rendered_clips:
+            save_caption_sidecar(rendered.output_path, rendered.candidate)
         return PipelineResult(
             source=manifest.source,
             transcript_path=manifest.transcript_path,
@@ -338,21 +341,21 @@ def render_manifest(
                 f"Merender klip {idx}/{len(selected_candidates)}: {candidate.title} "
                 f"({candidate.start_seconds:.1f}s - {candidate.end_seconds:.1f}s)...",
             )
-            rendered_clips.append(
-                cut_single_clip(
-                    source_video,
-                    candidate,
-                    output_path,
-                    cfg,
-                    start_override=cut_start,
-                    end_override=cut_end,
-                    video_filter=video_filter,
-                    filter_complex=filter_complex,
-                    map_video_label=map_label,
-                    ffmpeg_exe=ffmpeg_exe,
-                    encoder_args=encoder_spec.ffmpeg_args,
-                )
+            rendered_clip = cut_single_clip(
+                source_video,
+                candidate,
+                output_path,
+                cfg,
+                start_override=cut_start,
+                end_override=cut_end,
+                video_filter=video_filter,
+                filter_complex=filter_complex,
+                map_video_label=map_label,
+                ffmpeg_exe=ffmpeg_exe,
+                encoder_args=encoder_spec.ffmpeg_args,
             )
+            save_caption_sidecar(rendered_clip.output_path, rendered_clip.candidate)
+            rendered_clips.append(rendered_clip)
         finally:
             for tmp in (temp_section, temp_ass):
                 if tmp is not None and tmp.exists():
