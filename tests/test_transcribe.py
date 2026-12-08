@@ -74,3 +74,44 @@ def test_transcribe_video_feeds_numpy_array_bypassing_pyav(monkeypatch, tmp_path
     assert transcript.language == "id"
     assert transcript.segments[0].text == "Halo dunia"
     assert len(transcript.segments[0].words) == 2
+
+
+def test_transcribe_video_chunks_long_audio_and_offsets_timestamps(
+    monkeypatch, tmp_path: Path
+) -> None:
+    video_path = tmp_path / "long_stream.m4a"
+    video_path.write_bytes(b"fake")
+    wav_path = tmp_path / "long_stream_16k.wav"
+    _write_test_wav(wav_path, seconds=5.0)
+
+    monkeypatch.setattr("auto_clipper.transcribe._extract_mono_wav", lambda *_a, **_kw: wav_path)
+
+    chunk_lengths: list[int] = []
+
+    class ChunkFakeWhisper:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def transcribe(self, audio, **_kw):
+            chunk_lengths.append(len(audio))
+            seg = SimpleNamespace(
+                start=0.5,
+                end=1.5,
+                text=f"Chunk {len(chunk_lengths)}",
+                words=[SimpleNamespace(start=0.5, end=1.0, word="Word")],
+            )
+            return [seg], SimpleNamespace(language="en")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "faster_whisper",
+        types.SimpleNamespace(WhisperModel=ChunkFakeWhisper),
+    )
+
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    transcript = transcribe_video(video_path, settings, chunk_seconds=2.0)
+
+    # 5 seconds split into 2s + 2s + 1s = 3 chunks
+    assert len(chunk_lengths) == 3
+    assert [s.start for s in transcript.segments] == [0.5, 2.5, 4.5]
+    assert [s.words[0].start for s in transcript.segments] == [0.5, 2.5, 4.5]

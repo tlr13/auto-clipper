@@ -1,8 +1,9 @@
 """Local speech-to-text transcription using `faster-whisper` (Silero VAD + word timestamps).
 
-Decodes audio via FFmpeg into a 16 kHz mono WAV and feeds a `float32` NumPy array
-directly to `WhisperModel.transcribe(...)`, completely bypassing `PyAV` (`av.open`)
-so newer PyAV versions (>= 19) cannot break transcription with `metadata_errors`.
+Decodes audio via FFmpeg into a 16 kHz mono WAV and streams 20-minute `float32`
+NumPy chunks directly into `WhisperModel.transcribe(...)`:
+- Completely bypasses `PyAV` (`av.open`), preventing `metadata_errors` crashes on PyAV >= 19.
+- Keeps peak STFT/Mel RAM under ~300 MB even on 6-24 hour streams (avoiding multi-GiB OOM).
 """
 
 from __future__ import annotations
@@ -20,10 +21,23 @@ from auto_clipper.models import Transcript, TranscriptSegment, WordTimestamp, fo
 
 ProgressCallback = Callable[[str], None]
 
+DEFAULT_WHISPER_CHUNK_SECONDS = 1200.0  # 20 minutes (~0.25 GiB STFT peak RAM)
+
 
 def _notify(cb: ProgressCallback | None, message: str) -> None:
     if cb is not None:
         cb(message)
+
+
+def _pcm16_bytes_to_float32(raw_bytes: bytes, n_channels: int) -> np.ndarray:
+    """Convert raw 16-bit PCM bytes into normalized 1D `float32` NumPy array `[-1.0, 1.0]`."""
+    if not raw_bytes:
+        return np.zeros(0, dtype=np.float32)
+    audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32)
+    audio /= 32768.0
+    if n_channels > 1:
+        audio = audio.reshape(-1, n_channels).mean(axis=1, dtype=np.float32)
+    return audio
 
 
 def load_pcm_wav_as_float32(wav_path: Path) -> np.ndarray:
@@ -36,14 +50,38 @@ def load_pcm_wav_as_float32(wav_path: Path) -> np.ndarray:
 
     if sampwidth != 2:
         raise ValueError(f"Expected 16-bit PCM WAV (sampwidth=2), got sampwidth={sampwidth}.")
-    if not raw_bytes:
-        return np.zeros(0, dtype=np.float32)
+    return _pcm16_bytes_to_float32(raw_bytes, n_channels)
 
-    audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32)
-    audio /= 32768.0
-    if n_channels > 1:
-        audio = audio.reshape(-1, n_channels).mean(axis=1, dtype=np.float32)
-    return audio
+
+def iter_wav_float32_chunks(
+    wav_path: Path,
+    *,
+    chunk_seconds: float = DEFAULT_WHISPER_CHUNK_SECONDS,
+) -> tuple[float, list[tuple[float, np.ndarray]]]:
+    """Return `(total_duration_seconds, [(offset_seconds, float32_chunk), ...])`."""
+    chunks: list[tuple[float, np.ndarray]] = []
+    with wave.open(str(wav_path), "rb") as wf:
+        sample_rate = wf.getframerate()
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        total_frames = wf.getnframes()
+        if sampwidth != 2:
+            raise ValueError(f"Expected 16-bit PCM WAV (sampwidth=2), got sampwidth={sampwidth}.")
+
+        total_duration = total_frames / float(sample_rate) if sample_rate > 0 else 0.0
+        frames_per_chunk = max(sample_rate, int(sample_rate * max(1.0, chunk_seconds)))
+
+        offset_frames = 0
+        while offset_frames < total_frames:
+            raw = wf.readframes(frames_per_chunk)
+            if not raw:
+                break
+            chunk_arr = _pcm16_bytes_to_float32(raw, n_channels)
+            if len(chunk_arr) > 0:
+                chunks.append((offset_frames / float(sample_rate), chunk_arr))
+            offset_frames += len(chunk_arr)
+
+    return total_duration, chunks
 
 
 def _extract_mono_wav(video_path: Path, temp_dir: Path, settings: Settings) -> Path:
@@ -73,9 +111,10 @@ def transcribe_video(
     video_path: Path,
     settings: Settings,
     *,
+    chunk_seconds: float = DEFAULT_WHISPER_CHUNK_SECONDS,
     progress_callback: ProgressCallback | None = None,
 ) -> Transcript:
-    """Transcribe a video/audio file locally into timestamped segments and words."""
+    """Transcribe a video/audio file locally in memory-safe chunks into timestamped segments."""
     if not video_path.is_file():
         raise FileNotFoundError(f"Video file not found for transcription: {video_path}")
 
@@ -90,78 +129,126 @@ def transcribe_video(
     try:
         _notify(progress_callback, "Mengekstrak audio 16 kHz mono untuk transkripsi...")
         extracted_wav = _extract_mono_wav(video_path, settings.temp_dir, settings)
-        audio_array = load_pcm_wav_as_float32(extracted_wav)
-        total_duration = len(audio_array) / 16000.0
 
-        _notify(
-            progress_callback,
-            f"Memuat model faster-whisper `{settings.whisper_model}` "
-            f"(device={settings.whisper_device}, compute={settings.whisper_compute_type})...",
-        )
-        model = WhisperModel(
-            settings.whisper_model,
-            device=settings.whisper_device,
-            compute_type=settings.whisper_compute_type,
-        )
-
-        _notify(
-            progress_callback,
-            f"Menjalankan transkripsi lokal ({format_timestamp(total_duration)}, "
-            f"VAD={settings.whisper_vad_filter}, "
-            f"word_timestamps={settings.whisper_word_timestamps})...",
-        )
-        raw_segments, info = model.transcribe(
-            audio_array,
-            vad_filter=settings.whisper_vad_filter,
-            word_timestamps=settings.whisper_word_timestamps,
-            beam_size=5,
-        )
-
-        segments: list[TranscriptSegment] = []
-        last_reported_pct = -10
-        for seg in raw_segments:
-            text = (seg.text or "").strip()
-            if not text:
-                continue
-
-            words: list[WordTimestamp] = []
-            if settings.whisper_word_timestamps and getattr(seg, "words", None):
-                for w in seg.words:
-                    word_text = (w.word or "").strip()
-                    if not word_text:
-                        continue
-                    w_start = max(0.0, float(w.start))
-                    w_end = max(w_start, float(w.end))
-                    words.append(WordTimestamp(start=w_start, end=w_end, word=word_text))
-
-            seg_start = max(0.0, float(seg.start))
-            seg_end = max(seg_start, float(seg.end))
-            segments.append(
-                TranscriptSegment(
-                    start=round(seg_start, 3),
-                    end=round(seg_end, 3),
-                    text=text,
-                    words=words,
+        with wave.open(str(extracted_wav), "rb") as wf:
+            sample_rate = wf.getframerate()
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            total_frames = wf.getnframes()
+            if sampwidth != 2:
+                raise ValueError(
+                    f"Expected 16-bit PCM WAV (sampwidth=2), got sampwidth={sampwidth}."
                 )
+
+            total_duration = total_frames / float(sample_rate) if sample_rate > 0 else 0.0
+            frames_per_chunk = max(sample_rate, int(sample_rate * max(1.0, chunk_seconds)))
+            total_chunks = max(1, (total_frames + frames_per_chunk - 1) // frames_per_chunk)
+
+            _notify(
+                progress_callback,
+                f"Memuat model faster-whisper `{settings.whisper_model}` "
+                f"(device={settings.whisper_device}, compute={settings.whisper_compute_type})...",
+            )
+            model = WhisperModel(
+                settings.whisper_model,
+                device=settings.whisper_device,
+                compute_type=settings.whisper_compute_type,
             )
 
-            if total_duration > 60.0:
-                pct = min(100, int((seg_end / total_duration) * 100))
-                if pct >= last_reported_pct + 10:
-                    last_reported_pct = pct
+            _notify(
+                progress_callback,
+                f"Menjalankan transkripsi lokal ({format_timestamp(total_duration)}, "
+                f"{total_chunks} bagian hemat RAM, VAD={settings.whisper_vad_filter}, "
+                f"word_timestamps={settings.whisper_word_timestamps})...",
+            )
+
+            segments: list[TranscriptSegment] = []
+            detected_language = "auto"
+            last_reported_pct = -10
+            offset_frames = 0
+
+            for chunk_idx in range(1, total_chunks + 1):
+                raw = wf.readframes(frames_per_chunk)
+                if not raw:
+                    break
+                audio_chunk = _pcm16_bytes_to_float32(raw, n_channels)
+                if len(audio_chunk) == 0:
+                    continue
+
+                chunk_offset_s = offset_frames / float(sample_rate)
+                offset_frames += len(audio_chunk)
+
+                if total_chunks > 1:
                     _notify(
                         progress_callback,
-                        f"Progres Whisper: {pct}% "
-                        f"({format_timestamp(seg_end)} / {format_timestamp(total_duration)}, "
-                        f"{len(segments)} segmen)...",
+                        f"Whisper bagian {chunk_idx}/{total_chunks} "
+                        f"({format_timestamp(chunk_offset_s)} - "
+                        f"{format_timestamp(offset_frames / float(sample_rate))})...",
                     )
 
-        language = getattr(info, "language", None) or "auto"
+                raw_segments, info = model.transcribe(
+                    audio_chunk,
+                    language=None if detected_language == "auto" else detected_language,
+                    vad_filter=settings.whisper_vad_filter,
+                    word_timestamps=settings.whisper_word_timestamps,
+                    beam_size=5,
+                )
+
+                if detected_language == "auto":
+                    chunk_lang = getattr(info, "language", None)
+                    if chunk_lang:
+                        detected_language = chunk_lang
+
+                for seg in raw_segments:
+                    text = (seg.text or "").strip()
+                    if not text:
+                        continue
+
+                    words: list[WordTimestamp] = []
+                    if settings.whisper_word_timestamps and getattr(seg, "words", None):
+                        for w in seg.words:
+                            word_text = (w.word or "").strip()
+                            if not word_text:
+                                continue
+                            w_start = max(0.0, chunk_offset_s + float(w.start))
+                            w_end = max(w_start, chunk_offset_s + float(w.end))
+                            words.append(
+                                WordTimestamp(
+                                    start=round(w_start, 3),
+                                    end=round(w_end, 3),
+                                    word=word_text,
+                                )
+                            )
+
+                    seg_start = max(0.0, chunk_offset_s + float(seg.start))
+                    seg_end = max(seg_start, chunk_offset_s + float(seg.end))
+                    segments.append(
+                        TranscriptSegment(
+                            start=round(seg_start, 3),
+                            end=round(seg_end, 3),
+                            text=text,
+                            words=words,
+                        )
+                    )
+
+                    if total_duration > 60.0:
+                        pct = min(100, int((seg_end / total_duration) * 100))
+                        if pct >= last_reported_pct + 10:
+                            last_reported_pct = pct
+                            _notify(
+                                progress_callback,
+                                f"Progres Whisper: {pct}% "
+                                f"({format_timestamp(seg_end)} / "
+                                f"{format_timestamp(total_duration)}, "
+                                f"{len(segments)} segmen)...",
+                            )
+
         _notify(
             progress_callback,
-            f"Transkripsi selesai ({len(segments)} segmen, bahasa terdeteksi: {language}).",
+            f"Transkripsi selesai ({len(segments)} segmen, bahasa terdeteksi: "
+            f"{detected_language}).",
         )
-        return Transcript(language=language, segments=segments)
+        return Transcript(language=detected_language, segments=segments)
     finally:
         if extracted_wav is not None and extracted_wav.exists():
             try:
