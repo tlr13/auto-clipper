@@ -3,8 +3,8 @@
 Dokumen ini menjadi *source of truth* status project agar perpindahan sesi atau device bersama Antigravity selalu mulus.
 
 ## Status Saat Ini
-- **Fase Aktif:** Phase 2 (NeonClipping-Inspired Speed, Viral Discovery, & 9:16 Studio) — **Selesai & Terverifikasi**
-- **Langkah Berikutnya:** Uji coba memotong video nyata dari tab **Cari Video Viral** / **URL Video** di Streamlit (`http://localhost:8501`), atau tambah fitur lanjutan (local preference learning `feedback.jsonl`, auto-facecam YuNet ONNX, atau batch scheduler).
+- **Fase Aktif:** Phase 3 (Studio Pro — Adopsi Seluruh Kelebihan `cheat-clip-pro` dalam Stack 100% Python) — **Selesai & Terverifikasi**
+- **Langkah Berikutnya:** Jalankan Web UI (`.\.venv\Scripts\streamlit.exe run app/ui.py`) untuk uji coba render nyata dengan Dynamic Face-Tracking (YuNet ONNX), 2-Pass AI Refinement, Watermark, BGM/SFX, dan Batch `.ZIP`, atau lanjut ke eksplorasi *local preference learning* (`data/feedback.jsonl`).
 
 ---
 
@@ -26,27 +26,37 @@ Dokumen ini menjadi *source of truth* status project agar perpindahan sesi atau 
 - [x] `pipeline.py` & `app/ui.py` (manifest-first 2 tahap)
 
 ### Phase 2 — Speed Engine, Viral Discovery, & 9:16 Studio (Paket 1–3)
-- [x] **Paket 1 — Speed & Smart Signals:**
-  - Mode **Audio-First** (`ingest_youtube(..., audio_only=True)`) + **Partial HD Section Download** (`download_video_section` via `yt-dlp` `download_ranges`) saat render
-  - Pengambil **YouTube Word-Timed Captions (`json3`) instan** (`captions_yt.py`) sebelum fallback ke `faster-whisper`
-  - **Audio Excitement Detector** (`excitement.py`: loudness jump vs 2-minute baseline + 2–4 kHz raised-voice energy via `numpy`)
-  - **Moment Mix Presets** (`Action / Streamer`, `Dialogue / Podcast`, `Balanced`) di `analyze.py` & UI
-  - **Hardware FFmpeg Encoder Auto-Detect** (`encoders.py`: probe `h264_nvenc` / `h264_qsv` / `h264_amf` + safe fallback `libx264`)
-- [x] **Paket 2 — Viral Video Auto-Discovery:**
-  - Modul `discover.py` + tab **Cari Video Viral** di `app/ui.py` (preset Streamer Global seperti IShowSpeed/Kai Cenat/CaseOh, Streamer ID, Podcast ID/Global, dan custom query/channel URL dengan skor *Viral Velocity* `views/jam` + opsional cek heatmap)
-- [x] **Paket 3 — Shorts / TikTok / Reels 9:16 Studio:**
-  - Modul `styling.py` dengan layout `1080x1920` (**Blurred Fill** bebas artefak hijau via `gblur`, **Full Center Crop**, **Split Facecam + Gameplay** 6 posisi termasuk `mid_left`/`mid_right`)
-  - **Opening Hook Banner** tersinkron `PTS=0` + **Word-by-Word Karaoke Subtitles (`.ass`)** dengan pemecahan tanda baca alami dan 4 tema (`Hormozi`, `MrBeast`, `Neon`, `Clean`)
-  - **Generator Caption Siap Upload** (`social.py`): generate judul & deskripsi **YouTube Shorts**, **TikTok**, dan **IG/FB Reels** lengkap dengan tombol Copy 1-klik di UI, rantai auto-fallback 8 lapis model modern (`gemini-4-hydrogen` → `gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.5-flash` → `gemini-3.7-flash` → `gemini-3.8-flash` → `gemini-3.1-flash-lite` → `gemma-4-31b-it`), simpan parsial otomatis per batch, serta sinkronisasi `.caption.txt` di samping `.mp4`
+- [x] **Paket 1 — Speed & Smart Signals:** Audio-First + Partial HD Download, YouTube `json3` word-timed captions instan, Audio Excitement Detector (`excitement.py`), Moment Mix Presets, Hardware FFmpeg Encoder Auto-Detect (`encoders.py`).
+- [x] **Paket 2 — Viral Video Auto-Discovery:** `discover.py` + tab **Cari Video Viral** dengan skor *Viral Velocity* (`views/jam`) & cek heatmap.
+- [x] **Paket 3 — Shorts / TikTok / Reels 9:16 Studio:** `styling.py` (`vertical_blur`, `vertical_crop`, `vertical_split`), Opening Hook Banner, Karaoke `.ass`, dan Generator Caption Siap Upload (`social.py`) dengan fallback 8 lapis.
 
-### Phase 3 — Eksplorasi Masa Depan (Opsional)
+### Phase 3 — Studio Pro Upgrades (Adopsi Kelebihan `cheat-clip-pro`)
+- [x] **Dynamic Auto Face-Tracking & Auto Facecam (`face_track.py` + YuNet ONNX):**
+  - Bundled model `assets/models/face_detection_yunet.onnx` + `opencv-python-headless` (CPU ringan tanpa PyTorch)
+  - Smooth piecewise-linear FFmpeg crop pan mengikuti pembicara aktif di layout `vertical_crop` / `square_crop`, plus mode `facecam_position="auto"` untuk deteksi webcam streamer otomatis di `vertical_split`
+- [x] **Multi-Provider AI & 2-Pass AI Refinement (`llm.py`, `analyze.py`, `social.py`):**
+  - Tetap memakai **Gemini 4 Interactions API** sebagai default, ditambah dukungan **OpenRouter**, **OpenAI-Compatible** (OpenAI/Groq/DeepSeek), dan **Ollama lokal**
+  - **Pass 2A (Global Rank)** membandingkan semua kandidat lintas segmen untuk diversitas topik + **Pass 2B (Boundary Polish)** memoles baris `[BEFORE]`/`[AFTER]` agar tidak mulai di kata sambung atau berhenti sebelum *punchline*
+- [x] **Acoustic Audio Pause Snapping (`audio_snap.py`):** Deteksi jeda hening RMS 8 kHz (~60 ms) di 350 ms tepi klip agar potongan suara rapi tanpa sisa suku kata
+- [x] **YouTube Cookies Manager & Google Drive Input (`cookies.py`, `gdrive.py`):**
+  - Normalisasi otomatis cookies format Netscape `.txt` maupun JSON browser extension, terintegrasi ke `ingest.py`, `captions_yt.py`, dan `discover.py`
+  - Auto-deteksi & unduh langsung link share Google Drive (`yt-dlp` + fallback streaming HTTP)
+- [x] **Studio Editing Lengkap, Batch `.ZIP`, Kompilasi `merged`, & Selective Retry (`styling.py`, `cutter.py`, `packaging.py`, `encoders.py`):**
+  - 6 bundled studio fonts di `assets/fonts/` (`Montserrat`, `Anton`, `Poppins`, `Outfit`, `Inter`, `Bebas Neue`) via `libass` `fontsdir`
+  - Layout tambahan `square_crop` & `square_blur` (1:1), kontrol ukuran font `px`, *text case*, posisi vertikal Y% judul/subtitle, offset sinkronisasi subtitle, durasi hook (`timed`/`entire`), prefix/suffix judul & nama file
+  - Watermark (**teks** atau **logo PNG** dengan posisi/opacity/ukuran), kontrol volume suara asli (0–200%), **Background Music (BGM)** + offset/volume, **Hook SFX** di 0.0 dtk
+  - Override Hardware Encoder manual (`auto`/`qsv`/`nvenc`/`amf`/`cpu`), mode render **Merged Compilation** (`concat_clips_to_compilation`), **Batch Download `.ZIP`** (MP4 + `.caption.txt`), serta **Retry Selektif** klip yang gagal
+- [x] **UI/UX Studio Upgrade & Docker (`app/ui.py`, `i18n.py`, `Dockerfile`):**
+  - Grafik interaktif **Heatmap + Audio Excitement + Rentang Klip** berbasis Altair
+  - Trimmer slider sinkron dua arah di tiap kartu klip, 4-tab Studio Panel, toggle bahasa **ID / EN**, dan `Dockerfile` + `.dockerignore`
+
+### Phase 4 — Eksplorasi Masa Depan (Opsional)
 - [ ] Local preference learning (`data/feedback.jsonl` rating 1–5 bintang untuk adaptasi bobot skor)
-- [ ] Auto-detect kotak facecam dinamis (YuNet ONNX CPU ringan)
-- [ ] Dukungan LLM lokal alternatif (Ollama) sebagai opsi tambahan selain Gemini
+- [ ] Batch scheduler / auto-monitoring channel harian
 
 ---
 
 ## Log Keputusan Teknis
 - **2026-12-07:** Memilih Python 3.11+ dengan `src/` layout dan `Streamlit` sebagai Web UI lokal yang modular dan portabel.
-- **2026-12-07:** Menggunakan `google-genai` (>= 3.5.0) Interactions API dengan `gemini-4-hydrogen` + retry otomatis & fallback `gemini-3.5-flash-lite` untuk mengatasi lonjakan trafik 503/429.
-- **2026-12-07:** Mengadopsi ide terkuat dari `iamajmeena/neonclipping` ke arsitektur modular kita: Audio-First + partial video download, YouTube `json3` word-timed captions sebelum Whisper, Audio Excitement (loudness jump + 2–4 kHz), Moment Mix, GPU encoder auto-detect, serta render 9:16 + opening hook banner + word-by-word karaoke `.ass` (semuanya via `libass` agar bebas bug font path lintas OS).
+- **2026-12-07:** Menggunakan `google-genai` (>= 3.5.0) Interactions API dengan `gemini-4-hydrogen` + retry otomatis & fallback 8 lapis untuk mengatasi lonjakan trafik 503/429.
+- **2026-12-12:** Mengadopsi seluruh fitur unggulan `galihjuansaputra/cheat-clip-pro` (YuNet ONNX dynamic face-tracking, 2-pass LLM refinement, RMS audio pause snapping, YouTube cookies + Google Drive, multi-provider LLM, bundled fonts, watermark, BGM/Hook SFX, 1:1 square layout, merged compilation, batch `.ZIP`, selective retry, Altair heatmap timeline, bilingual ID/EN, Docker) sambil mempertahankan arsitektur 100% Python + `faster-whisper` yang ringan tanpa membutuhkan Node.js maupun PyTorch.

@@ -2,6 +2,10 @@
 .env
 .env.*
 !.env.example
+cookies.txt
+data/cookies.txt
+data/uploads/*
+!data/uploads/.gitkeep
 
 # Python virtual environments & caches
 .venv/
@@ -39,7 +43,8 @@ data/temp/*
 *.wav
 *.m4a
 *.flac
-models/
+*.zip
+/models/
 .cache/
 
 # OS & Editor artifacts

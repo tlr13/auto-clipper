@@ -1,4 +1,4 @@
-"""Video cutting, hardware-accelerated encoding, and audio extraction powered by FFmpeg."""
+"""Video cutting, hardware-accelerated encoding, compilation merging, and audio extraction."""
 
 from __future__ import annotations
 
@@ -74,18 +74,21 @@ def build_ffmpeg_cut_command(
     video_encoder_args: tuple[str, ...] | list[str] | None = None,
     video_filter: str | None = None,
     filter_complex: str | None = None,
+    audio_filter: str | None = None,
+    extra_inputs: list[tuple[list[str], Path]] | None = None,
     map_video_label: str = "[vout]",
+    map_audio_label: str | None = None,
 ) -> list[str]:
     """Build a fast, frame-accurate FFmpeg clip command with exact subtitle PTS alignment.
 
-    When burning `.ass` overlays (`filter_complex`/`video_filter`), uses input `-ss`
-    directly (`lead_in_seconds=0`) during transcode so FFmpeg resets PTS to `0.000`
-    before `libass` evaluates timestamps—keeping karaoke & hook banners 100% in sync.
+    When burning `.ass` overlays or mixing extra inputs (`filter_complex`/`video_filter`),
+    uses input `-ss` directly (`lead_in_seconds=0`) during transcode so FFmpeg resets PTS
+    to `0.000` before `libass` evaluates timestamps—keeping karaoke & hook banners 100% in sync.
     """
     if end_seconds <= start_seconds:
         raise ValueError("end_seconds must be strictly greater than start_seconds.")
 
-    has_video_filters = bool(filter_complex or video_filter)
+    has_video_filters = bool(filter_complex or video_filter or extra_inputs)
     effective_lead_in = (
         (0.0 if has_video_filters else 3.0) if lead_in_seconds is None else lead_in_seconds
     )
@@ -103,20 +106,41 @@ def build_ffmpeg_cut_command(
         "-i",
         str(video_path),
     ]
+    if extra_inputs:
+        for pre_args, extra_path in extra_inputs:
+            cmd.extend(pre_args)
+            cmd.extend(["-i", str(extra_path)])
+
     if fine_seek > 0.0:
         cmd.extend(["-ss", f"{fine_seek:.3f}"])
     cmd.extend(["-t", f"{duration:.3f}"])
 
+    audio_mapped_from_complex = bool(
+        filter_complex and map_audio_label and map_audio_label.startswith("[")
+    )
     if filter_complex:
-        cmd.extend(["-filter_complex", filter_complex, "-map", map_video_label, "-map", "0:a?"])
+        resolved_audio_map = map_audio_label or "0:a?"
+        cmd.extend(
+            [
+                "-filter_complex",
+                filter_complex,
+                "-map",
+                map_video_label,
+                "-map",
+                resolved_audio_map,
+            ]
+        )
     elif video_filter:
         cmd.extend(["-vf", video_filter])
 
     cmd.extend(encoder_args)
     cmd.extend(["-pix_fmt", "yuv420p"])
 
-    if settings.audio_loudnorm:
-        cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"])
+    if not audio_mapped_from_complex:
+        if audio_filter:
+            cmd.extend(["-af", audio_filter])
+        elif settings.audio_loudnorm:
+            cmd.extend(["-af", "loudnorm=I=-14:TP=-1.5:LRA=11"])
 
     cmd.extend(
         [
@@ -142,9 +166,13 @@ def cut_single_clip(
     end_override: float | None = None,
     video_filter: str | None = None,
     filter_complex: str | None = None,
+    audio_filter: str | None = None,
+    extra_inputs: list[tuple[list[str], Path]] | None = None,
     map_video_label: str = "[vout]",
+    map_audio_label: str | None = None,
     ffmpeg_exe: str | None = None,
     encoder_args: tuple[str, ...] | None = None,
+    candidate_index: int | None = None,
 ) -> RenderedClip:
     """Render a single clip via FFmpeg, validating exit code and output file existence."""
     if not video_path.is_file():
@@ -174,7 +202,10 @@ def cut_single_clip(
         video_encoder_args=active_encoder_args,
         video_filter=video_filter,
         filter_complex=filter_complex,
+        audio_filter=audio_filter,
+        extra_inputs=extra_inputs,
         map_video_label=map_video_label,
+        map_audio_label=map_audio_label,
     )
 
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -190,7 +221,8 @@ def cut_single_clip(
     return RenderedClip(
         candidate=candidate,
         output_path=output_path,
-        duration_seconds=round(candidate.duration_seconds, 3),
+        duration_seconds=round(max(0.1, end_s - start_s), 3),
+        candidate_index=candidate_index,
     )
 
 
@@ -218,10 +250,10 @@ def cut_clips(
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    selected = [clip for clip in candidates if clip.selected]
+    selected = [(i, clip) for i, clip in enumerate(candidates) if clip.selected]
     rendered: list[RenderedClip] = []
 
-    for idx, candidate in enumerate(selected, start=1):
+    for idx, (orig_idx, candidate) in enumerate(selected, start=1):
         slug = sanitize_filename(candidate.title)
         output_path = output_dir / f"{video_path.stem}_clip{idx:02d}_{slug}.mp4"
         _notify(
@@ -237,8 +269,101 @@ def cut_clips(
                 settings,
                 ffmpeg_exe=ffmpeg_exe,
                 encoder_args=encoder_spec.ffmpeg_args,
+                candidate_index=orig_idx,
             )
         )
 
     _notify(progress_callback, f"Selesai merender {len(rendered)} klip ke `{output_dir.name}/`.")
     return rendered
+
+
+def concat_clips_to_compilation(
+    clip_paths: list[Path],
+    output_path: Path,
+    settings: Settings,
+    *,
+    temp_dir: Path | None = None,
+    ffmpeg_exe: str | None = None,
+    encoder_args: tuple[str, ...] | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> Path:
+    """Merge multiple rendered MP4 clips sequentially into a single compilation highlight video."""
+    existing = [p for p in clip_paths if p.is_file()]
+    if not existing:
+        raise FileNotFoundError("No rendered clip files available to merge.")
+
+    resolved_ffmpeg = ffmpeg_exe or ensure_ffmpeg_available(settings)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = temp_dir or settings.temp_dir
+    work_dir.mkdir(parents=True, exist_ok=True)
+    concat_list = work_dir / f"{output_path.stem}_concat.txt"
+
+    lines: list[str] = []
+    for p in existing:
+        escaped = p.resolve().as_posix().replace("'", r"'\''")
+        lines.append(f"file '{escaped}'")
+    concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    _notify(
+        progress_callback,
+        f"Menggabungkan {len(existing)} klip menjadi 1 video kompilasi (`{output_path.name}`)...",
+    )
+    try:
+        # Fast lossless stream-copy concat first (clips share uniform encoding parameters)
+        copy_cmd = [
+            resolved_ffmpeg,
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+        res = subprocess.run(copy_cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not output_path.is_file():
+            # Safe re-encode fallback when clips have mismatched parameters
+            active_enc = (
+                list(encoder_args)
+                if encoder_args
+                else list(
+                    detect_video_encoder(
+                        resolved_ffmpeg, prefer_hardware=settings.use_hardware_encoder
+                    ).ffmpeg_args
+                )
+            )
+            reencode_cmd = [
+                resolved_ffmpeg,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_list),
+                *active_enc,
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+            res2 = subprocess.run(reencode_cmd, capture_output=True, text=True, check=False)
+            if res2.returncode != 0 or not output_path.is_file():
+                tail = "\n".join(res2.stderr.strip().splitlines()[-8:])
+                raise RuntimeError(f"FFmpeg failed while merging compilation:\n{tail}")
+        return output_path
+    finally:
+        try:
+            concat_list.unlink()
+        except OSError:
+            pass

@@ -1,0 +1,17 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.env
+data/inputs/*
+data/transcripts/*
+data/manifests/*
+data/outputs/*
+data/temp/*
+data/uploads/*
+data/cookies.txt
+sosmed
+*.pdf
+*.zip

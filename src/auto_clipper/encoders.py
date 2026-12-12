@@ -6,6 +6,8 @@ import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 
+from auto_clipper.models import HardwareEncoderChoice
+
 
 @dataclass(frozen=True)
 class VideoEncoderSpec:
@@ -39,6 +41,13 @@ _HW_CANDIDATES: tuple[VideoEncoderSpec, ...] = (
         ffmpeg_args=("-c:v", "h264_amf", "-quality", "balanced", "-qp_i", "22", "-qp_p", "22"),
     ),
 )
+
+_ENCODER_BY_PREFERENCE: dict[str, VideoEncoderSpec] = {
+    "nvenc": _HW_CANDIDATES[0],
+    "qsv": _HW_CANDIDATES[1],
+    "amf": _HW_CANDIDATES[2],
+    "cpu": CPU_X264,
+}
 
 
 def _probe_encoder_works(ffmpeg_exe: str, spec: VideoEncoderSpec) -> bool:
@@ -89,3 +98,21 @@ def detect_video_encoder(ffmpeg_exe: str, *, prefer_hardware: bool = True) -> Vi
             return candidate
 
     return CPU_X264
+
+
+def resolve_video_encoder(
+    ffmpeg_exe: str,
+    *,
+    preference: HardwareEncoderChoice = "auto",
+    prefer_hardware: bool = True,
+) -> VideoEncoderSpec:
+    """Resolve an explicit encoder preference (`nvenc`/`qsv`/`amf`/`cpu`) or auto-detect."""
+    if preference == "cpu":
+        return CPU_X264
+    if preference == "auto":
+        return detect_video_encoder(ffmpeg_exe, prefer_hardware=prefer_hardware)
+
+    requested = _ENCODER_BY_PREFERENCE.get(preference)
+    if requested is not None and _probe_encoder_works(ffmpeg_exe, requested):
+        return requested
+    return detect_video_encoder(ffmpeg_exe, prefer_hardware=prefer_hardware)

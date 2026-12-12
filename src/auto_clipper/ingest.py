@@ -105,6 +105,7 @@ def ingest_youtube(
     *,
     audio_only: bool = False,
     ffmpeg_bin: str | None = None,
+    cookies_file: Path | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> VideoSource:
     """Ingest a YouTube/Twitch/Kick URL, optionally downloading audio-only for fast discovery."""
@@ -129,6 +130,8 @@ def ingest_youtube(
     }
     if resolved_ffmpeg:
         base_opts["ffmpeg_location"] = str(Path(resolved_ffmpeg).parent)
+    if cookies_file is not None and cookies_file.is_file():
+        base_opts["cookiefile"] = str(cookies_file)
 
     _notify(progress_callback, "Mengambil metadata video (judul, chapters, heatmap)...")
     with yt_dlp.YoutubeDL(base_opts) as ydl:
@@ -223,6 +226,7 @@ def download_video_section(
     margin_seconds: float = 4.0,
     video_duration: float | None = None,
     ffmpeg_bin: str | None = None,
+    cookies_file: Path | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[Path, float]:
     """Download ONLY a targeted `[start - margin, end + margin]` HD video slice via yt-dlp.
@@ -272,6 +276,8 @@ def download_video_section(
     }
     if resolved_ffmpeg:
         opts["ffmpeg_location"] = str(Path(resolved_ffmpeg).parent)
+    if cookies_file is not None and cookies_file.is_file():
+        opts["cookiefile"] = str(cookies_file)
 
     _notify(
         progress_callback,

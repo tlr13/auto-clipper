@@ -7,20 +7,34 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-SourceType = Literal["youtube", "local"]
+SourceType = Literal["youtube", "local", "gdrive"]
 MomentMix = Literal["balanced", "action", "dialogue"]
-LayoutMode = Literal["original", "vertical_crop", "vertical_blur", "vertical_split"]
+LLMProvider = Literal["gemini", "openrouter", "openai_compatible", "ollama"]
+HardwareEncoderChoice = Literal["auto", "nvenc", "qsv", "amf", "cpu"]
+LayoutMode = Literal[
+    "original",
+    "vertical_crop",
+    "vertical_blur",
+    "vertical_split",
+    "square_crop",
+    "square_blur",
+]
 FacecamPosition = Literal[
+    "auto",
     "top_left",
     "top_right",
     "mid_left",
     "mid_right",
     "bottom_left",
     "bottom_right",
-    "auto",
 ]
 CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
 CaptionLanguage = Literal["auto", "en", "id"]
+TextCaseMode = Literal["theme", "uppercase", "original", "title"]
+HookDurationMode = Literal["timed", "entire"]
+WatermarkType = Literal["text", "image"]
+WatermarkPosition = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"]
+RenderMode = Literal["separate", "merged"]
 
 
 def format_timestamp(seconds: float) -> str:
@@ -240,7 +254,7 @@ class ClipCandidate(BaseModel):
 
 
 class ClipSelectionResponse(BaseModel):
-    """Structured response schema returned by Gemini clip analysis."""
+    """Structured response schema returned by LLM clip analysis."""
 
     clips: list[ClipCandidate] = Field(default_factory=list)
 
@@ -255,14 +269,51 @@ class ClipManifest(BaseModel):
 
 
 class RenderOptions(BaseModel):
-    """Visual framing, opening hook banner, and karaoke caption options for rendering."""
+    """Visual framing, face-tracking, typography, branding, audio mix, and batch options."""
 
     layout: LayoutMode = "original"
     facecam_position: FacecamPosition = "top_right"
+    enable_face_tracking: bool = False
+    crop_x_percent: float | None = Field(default=None, ge=0.0, le=100.0)
     caption_style: CaptionStyle = "none"
+    caption_font: str = ""
+    caption_font_size: int | None = Field(default=None, ge=20, le=160)
+    text_case: TextCaseMode = "theme"
+    subtitle_y_percent: float | None = Field(default=None, ge=5.0, le=95.0)
+    subtitle_offset_seconds: float = Field(default=0.0, ge=-3.0, le=3.0)
     show_opening_hook: bool = False
+    hook_duration_mode: HookDurationMode = "timed"
     opening_hook_seconds: float = Field(default=4.5, ge=1.0, le=15.0)
+    title_font: str = ""
+    title_font_size: int | None = Field(default=None, ge=20, le=140)
+    title_y_percent: float | None = Field(default=None, ge=3.0, le=90.0)
+    title_prefix: str = ""
+    title_suffix: str = ""
     words_per_caption: int = Field(default=3, ge=1, le=6)
+    # Branding / Watermark
+    watermark_enabled: bool = False
+    watermark_type: WatermarkType = "text"
+    watermark_text: str = ""
+    watermark_image_path: Path | None = None
+    watermark_position: WatermarkPosition = "top_right"
+    watermark_opacity: float = Field(default=0.75, ge=0.05, le=1.0)
+    watermark_scale_percent: float = Field(default=16.0, ge=5.0, le=50.0)
+    # Audio mixing (voice volume, BGM, opening hook SFX)
+    original_audio_volume: float = Field(default=1.0, ge=0.0, le=2.5)
+    bgm_enabled: bool = False
+    bgm_path: Path | None = None
+    bgm_volume: float = Field(default=0.20, ge=0.0, le=1.0)
+    bgm_start_offset: float = Field(default=0.0, ge=0.0)
+    hook_sfx_enabled: bool = False
+    hook_sfx_path: Path | None = None
+    hook_sfx_volume: float = Field(default=0.80, ge=0.0, le=1.0)
+    # Cutting precision, naming, encoder & batch mode
+    enable_audio_pause_snap: bool = False
+    file_name_prefix: str = ""
+    file_name_suffix: str = ""
+    hardware_encoder: HardwareEncoderChoice = "auto"
+    render_mode: RenderMode = "separate"
+    compilation_title: str = ""
 
 
 class RenderedClip(BaseModel):
@@ -271,6 +322,15 @@ class RenderedClip(BaseModel):
     candidate: ClipCandidate
     output_path: Path
     duration_seconds: float
+    candidate_index: int | None = None
+
+
+class FailedClipRender(BaseModel):
+    """Records a clip that failed during a batch render so it can be retried selectively."""
+
+    candidate_index: int
+    title: str
+    error: str
 
 
 class PipelineResult(BaseModel):
@@ -280,6 +340,9 @@ class PipelineResult(BaseModel):
     transcript_path: Path
     manifest_path: Path | None = None
     clips: list[RenderedClip] = Field(default_factory=list)
+    failed_clips: list[FailedClipRender] = Field(default_factory=list)
+    compilation_path: Path | None = None
+    zip_path: Path | None = None
 
 
 class DiscoveredVideo(BaseModel):

@@ -109,6 +109,19 @@ class Settings:
     clip_pad_end_seconds: float
     transcript_chunk_minutes: float
     transcript_chunk_overlap_minutes: float
+    # Phase 3: Multi-provider AI, refinement, face-tracking, cookies, and bundled assets
+    assets_dir: Path = PROJECT_ROOT / "assets"
+    fonts_dir: Path = PROJECT_ROOT / "assets" / "fonts"
+    models_dir: Path = PROJECT_ROOT / "assets" / "models"
+    uploads_dir: Path = PROJECT_ROOT / "data" / "uploads"
+    cookies_path: Path = PROJECT_ROOT / "data" / "cookies.txt"
+    llm_provider: str = "gemini"
+    openai_api_key: str = ""
+    openai_base_url: str = ""
+    openai_model: str = ""
+    enable_multi_pass_refinement: bool = True
+    enable_audio_pause_snap: bool = True
+    enable_face_tracking: bool = True
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
@@ -118,6 +131,33 @@ class Settings:
             load_dotenv(target_env, override=False)
 
         data_dir = PROJECT_ROOT / "data"
+        assets_dir = PROJECT_ROOT / "assets"
+
+        raw_cookies = os.getenv("YOUTUBE_COOKIES_FILE", "").strip()
+        if raw_cookies:
+            cand_cookies = Path(raw_cookies)
+            cookies_path = (
+                cand_cookies if cand_cookies.is_absolute() else (PROJECT_ROOT / cand_cookies)
+            )
+        else:
+            cookies_path = data_dir / "cookies.txt"
+
+        provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+        if provider not in {"gemini", "openrouter", "openai_compatible", "ollama"}:
+            provider = "gemini"
+
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not openai_key and provider == "openrouter":
+            openai_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+
+        default_base_url = ""
+        if provider == "openrouter":
+            default_base_url = "https://openrouter.ai/api/v1"
+        elif provider == "ollama":
+            default_base_url = "http://localhost:11434/v1"
+        elif provider == "openai_compatible":
+            default_base_url = "https://api.openai.com/v1"
+
         return cls(
             project_root=PROJECT_ROOT,
             data_dir=data_dir,
@@ -126,11 +166,23 @@ class Settings:
             manifests_dir=data_dir / "manifests",
             outputs_dir=data_dir / "outputs",
             temp_dir=data_dir / "temp",
+            assets_dir=assets_dir,
+            fonts_dir=assets_dir / "fonts",
+            models_dir=assets_dir / "models",
+            uploads_dir=data_dir / "uploads",
+            cookies_path=cookies_path,
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip(),
             gemini_fallback_model=os.getenv(
                 "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
             ).strip(),
+            llm_provider=provider,
+            openai_api_key=openai_key,
+            openai_base_url=os.getenv("OPENAI_BASE_URL", default_base_url).strip(),
+            openai_model=os.getenv("OPENAI_MODEL", "").strip(),
+            enable_multi_pass_refinement=_env_bool("ENABLE_MULTI_PASS_REFINEMENT", True),
+            enable_audio_pause_snap=_env_bool("ENABLE_AUDIO_PAUSE_SNAP", True),
+            enable_face_tracking=_env_bool("ENABLE_FACE_TRACKING", True),
             audio_first_youtube=_env_bool("AUDIO_FIRST_YOUTUBE", True),
             prefer_youtube_captions=_env_bool("PREFER_YOUTUBE_CAPTIONS", True),
             enable_audio_excitement=_env_bool("ENABLE_AUDIO_EXCITEMENT", True),
@@ -169,6 +221,38 @@ class Settings:
                 return str(sibling)
         return resolve_binary("ffprobe")
 
+    def resolve_cookies_file(self) -> Path | None:
+        """Return active Netscape cookies file path if present and non-empty."""
+        if self.cookies_path.is_file() and self.cookies_path.stat().st_size > 0:
+            return self.cookies_path
+        return None
+
+    def resolve_yunet_model(self) -> Path | None:
+        """Return bundled YuNet ONNX face detection model path if present."""
+        candidate = self.models_dir / "face_detection_yunet.onnx"
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate
+        return None
+
+    def resolve_fonts_dir(self) -> Path | None:
+        """Return bundled studio fonts directory if it contains at least one TTF/OTF font."""
+        if self.fonts_dir.is_dir() and any(
+            p.suffix.lower() in {".ttf", ".otf"} for p in self.fonts_dir.iterdir()
+        ):
+            return self.fonts_dir
+        return None
+
+    def is_llm_configured(self) -> bool:
+        """Return True when the active LLM provider has sufficient credentials/config to run."""
+        if self.llm_provider == "gemini":
+            return bool(self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here")
+        if self.llm_provider == "ollama":
+            return True
+        return bool(
+            self.openai_api_key
+            and self.openai_api_key not in {"your_api_key_here", "your_openrouter_key_here"}
+        )
+
     def ensure_directories(self) -> None:
         """Create required working data directories if they do not exist."""
         for directory in (
@@ -177,18 +261,23 @@ class Settings:
             self.manifests_dir,
             self.outputs_dir,
             self.temp_dir,
+            self.uploads_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
     def check_environment(self) -> dict[str, bool]:
-        """Return readiness status for external tools and credentials."""
+        """Return readiness status for external tools, models, cookies, and credentials."""
         ffmpeg_found = self.resolve_ffmpeg_bin() is not None
-        has_api_key = bool(
+        has_gemini_key = bool(
             self.gemini_api_key and self.gemini_api_key != "your_gemini_api_key_here"
         )
         return {
             "ffmpeg_available": ffmpeg_found,
-            "gemini_api_key_configured": has_api_key,
+            "gemini_api_key_configured": has_gemini_key,
+            "llm_ready": self.is_llm_configured(),
+            "cookies_configured": self.resolve_cookies_file() is not None,
+            "yunet_available": self.resolve_yunet_model() is not None,
+            "fonts_available": self.resolve_fonts_dir() is not None,
             "data_dirs_exist": all(
                 d.exists()
                 for d in (

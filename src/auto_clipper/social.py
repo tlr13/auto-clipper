@@ -8,8 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from auto_clipper.analyze import _create_interaction_with_fallback, _strip_json_fences
 from auto_clipper.config import Settings
+from auto_clipper.llm import build_gemini_client, generate_structured_json
 from auto_clipper.models import (
     CaptionLanguage,
     ClipCandidate,
@@ -176,24 +176,8 @@ def generate_social_captions(
         return manifest
 
     genai_client = client
-    if genai_client is None:
-        if not settings.gemini_api_key or settings.gemini_api_key == "your_gemini_api_key_here":
-            raise ValueError(
-                "GEMINI_API_KEY is not configured. Copy `.env.example` to `.env` and set your key."
-            )
-        try:
-            from google import genai
-        except ImportError as exc:  # pragma: no cover
-            raise RuntimeError(
-                "google-genai is not installed. Run `pip install -e .[dev]` in your venv."
-            ) from exc
-        genai_client = genai.Client(
-            api_key=settings.gemini_api_key,
-            http_options={
-                "timeout": 45_000,
-                "retry_options": {"attempts": 1},
-            },
-        )
+    if genai_client is None and settings.llm_provider == "gemini":
+        genai_client = build_gemini_client(settings)
 
     transcript: Transcript | None = None
     if manifest.transcript_path.is_file():
@@ -208,7 +192,11 @@ def generate_social_captions(
     batch_size = 8
     updated_candidates = list(manifest.candidates)
     schema = _LLMCaptionBatchResponse.model_json_schema()
-    active_model = settings.gemini_model
+    active_model = (
+        settings.gemini_model
+        if (genai_client is not None or settings.llm_provider == "gemini")
+        else (settings.openai_model or "")
+    )
 
     for start_pos in range(0, len(target_indices), batch_size):
         batch_indices = target_indices[start_pos : start_pos + batch_size]
@@ -218,7 +206,7 @@ def generate_social_captions(
             progress_callback,
             f"Membuat caption siap upload untuk klip {start_pos + 1}-"
             f"{start_pos + len(batch_clips)} dari {len(target_indices)} "
-            f"dengan {active_model}...",
+            f"dengan {active_model or settings.llm_provider}...",
         )
         prompt = build_social_caption_prompt(
             batch_clips,
@@ -228,21 +216,20 @@ def generate_social_captions(
             creator_credit=creator_credit,
         )
 
-        interaction, active_model = _create_interaction_with_fallback(
-            genai_client,
-            primary_model=active_model,
-            fallback_model=settings.gemini_fallback_model,
+        clean_json, active_model = generate_structured_json(
+            settings=settings,
             prompt=prompt,
             schema=schema,
             system_instruction=SOCIAL_SYSTEM_INSTRUCTION,
+            active_model=active_model or None,
+            client=genai_client,
             retry_delay_seconds=retry_delay_seconds,
             progress_callback=progress_callback,
         )
-        raw_output = getattr(interaction, "output_text", None) or ""
-        if not raw_output.strip():
+        if not clean_json.strip():
             continue
 
-        parsed = _LLMCaptionBatchResponse.model_validate_json(_strip_json_fences(raw_output))
+        parsed = _LLMCaptionBatchResponse.model_validate_json(clean_json)
         for item in parsed.captions:
             local_pos = item.clip_index - 1
             if 0 <= local_pos < len(batch_indices):

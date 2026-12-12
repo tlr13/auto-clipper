@@ -194,6 +194,7 @@ def fetch_youtube_captions(
     info_dict: dict[str, Any] | None = None,
     preferred_langs: tuple[str, ...] = ("id", "en"),
     ffmpeg_bin: str | None = None,
+    cookies_file: Path | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> Transcript | None:
     """Download and parse YouTube word-timed `json3` captions, returning None if unavailable."""
@@ -211,6 +212,8 @@ def fetch_youtube_captions(
     }
     if resolved_ffmpeg:
         base_opts["ffmpeg_location"] = str(Path(resolved_ffmpeg).parent)
+    if cookies_file is not None and cookies_file.is_file():
+        base_opts["cookiefile"] = str(cookies_file)
 
     info = info_dict
     if info is None:

@@ -6,6 +6,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from auto_clipper.models import DiscoveredVideo
@@ -208,6 +209,7 @@ def discover_viral_videos(
     min_duration_seconds: int = 180,
     max_duration_seconds: int = 14400,
     probe_heatmap_top_k: int = 0,
+    cookies_file: Path | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> list[DiscoveredVideo]:
     """Search YouTube keywords or channel URLs and rank clip-worthy viral candidates."""
@@ -229,6 +231,8 @@ def discover_viral_videos(
         "ignoreerrors": True,
         "playlistend": max(1, per_query_limit),
     }
+    if cookies_file is not None and cookies_file.is_file():
+        flat_opts["cookiefile"] = str(cookies_file)
 
     seen_ids: set[str] = set()
     candidates: list[DiscoveredVideo] = []
@@ -269,6 +273,8 @@ def discover_viral_videos(
             "no_warnings": True,
             "ignoreerrors": True,
         }
+        if cookies_file is not None and cookies_file.is_file():
+            probe_opts["cookiefile"] = str(cookies_file)
         enriched: list[DiscoveredVideo] = []
         with yt_dlp.YoutubeDL(probe_opts) as ydl:
             for idx, vid in enumerate(top_candidates):
