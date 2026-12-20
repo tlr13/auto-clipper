@@ -46,3 +46,22 @@ When adding 9:16 re-framing (`1080x1920`) and burned-in `.ass` subtitles:
   - Keep **bottom 25%** clear (captions, audio badge, creator handle).
   - Keep **right 15%** clear in the lower half (like/comment/share buttons).
 - Place kinetic karaoke captions in the lower-middle safe band (~60%–72% from top).
+
+## 4. Production Craft Recipes (Adopted from `browser-use/video-use`)
+
+### Auto HDR (PQ/HLG) → Rec.709 SDR Tone Mapping (`src/auto_clipper/grade.py`)
+```
+zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p
+```
+Apply **before** color grading whenever `ffprobe` reports `color_transfer` in `{smpte2084, arib-std-b67}`.
+
+### 30ms Audio Anti-Pop Micro-Fades (`src/auto_clipper/pacing.py`)
+```
+afade=t=in:st=0:d=0.030,afade=t=out:st=<duration - 0.030>:d=0.030
+```
+Apply to every clip edge and every individual jump-cut segment before `concat=n=N:v=0:a=1`.
+
+### Two-Pass Linear EBU R128 Loudnorm Without Video Re-Encode (`src/auto_clipper/qc.py`)
+- Pass 1 (measure): `-af loudnorm=I=-14.0:TP=-1.0:LRA=11.0:print_format=json -vn -f null -`
+- Pass 2 (apply): `-c:v copy -af loudnorm=I=-14.0:TP=-1.0:LRA=11.0:measured_I=...:measured_TP=...:measured_LRA=...:measured_thresh=...:offset=...:linear=true -c:a aac -b:a 192k -ar 48000 -movflags +faststart`
+- Never run 1-pass `loudnorm` AND 2-pass `loudnorm` on the same clip.

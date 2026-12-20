@@ -196,3 +196,39 @@ def test_select_clips_raises_immediately_on_non_transient_error() -> None:
             client=fake_client,
             retry_delay_seconds=0.0,
         )
+
+
+def test_select_clips_sanitizes_moderation_trigger_words_in_title_and_hook() -> None:
+    fake_payload = LLMClipSelectionResponse(
+        clips=[
+            LLMClipItem(
+                title="Meeting An Unhinged Guide After A Tank Sound",
+                hook_line="Bro thought a tank rolled into the village!",
+                start_seconds=5.0,
+                end_seconds=30.0,
+                reason="Funny reaction.",
+                hook_score=9,
+                retention_score=8,
+                completeness_score=8,
+            )
+        ]
+    ).model_dump_json()
+
+    fake_client = SimpleNamespace(
+        interactions=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(output_text=fake_payload)
+        )
+    )
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+    transcript = Transcript(
+        language="en",
+        segments=[TranscriptSegment(start=5.0, end=30.0, text="Whoa what was that noise!")],
+    )
+
+    candidates = select_clips(transcript, settings, client=fake_client, retry_delay_seconds=0.0)
+    assert len(candidates) == 1
+    assert "unhinged" not in candidates[0].title.lower()
+    assert "tank" not in candidates[0].title.lower()
+    assert "tank" not in candidates[0].hook_line.lower()
+    assert "A Wild Guide" in candidates[0].title
+    assert "giant vehicle" in candidates[0].hook_line.lower()

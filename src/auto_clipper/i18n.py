@@ -37,6 +37,10 @@ TRANSLATIONS: dict[str, dict[UILanguage, str]] = {
         "id": "🔗 URL (YouTube / Twitch / Kick / Google Drive)",
         "en": "🔗 URL (YouTube / Twitch / Kick / Google Drive)",
     },
+    "tab_manual": {
+        "id": "✂️ Klip Manual (Timestamp)",
+        "en": "✂️ Manual Timestamp Clip",
+    },
     "tab_local": {"id": "📁 Video Lokal", "en": "📁 Local Video"},
     "url_input_label": {
         "id": "Masukkan URL YouTube, Twitch, Kick, atau Google Drive",
@@ -53,15 +57,19 @@ TRANSLATIONS: dict[str, dict[UILanguage, str]] = {
     "studio_expander": {
         "id": (
             "🎨 Studio Output (9:16 / 1:1 · Face-Tracking · Tipografi · "
-            "Watermark · BGM/SFX · Batch)"
+            "IG Transformatif · Watermark · BGM/SFX · Batch)"
         ),
         "en": (
             "🎨 Output Studio (9:16 / 1:1 · Face-Tracking · Typography · "
-            "Watermark · BGM/SFX · Batch)"
+            "IG Transformative · Watermark · BGM/SFX · Batch)"
         ),
     },
     "studio_tab_layout": {"id": "📐 Layout & Face-Tracking", "en": "📐 Layout & Face-Tracking"},
     "studio_tab_typo": {"id": "🔤 Subtitle & Hook Banner", "en": "🔤 Subtitles & Hook Banner"},
+    "studio_tab_transformative": {
+        "id": "✨ IG Transformatif (Editorial)",
+        "en": "✨ IG Transformative (Editorial)",
+    },
     "studio_tab_brand": {"id": "🎨 Watermark & Audio Mix", "en": "🎨 Watermark & Audio Mix"},
     "studio_tab_batch": {"id": "📦 Batch & Kompilasi", "en": "📦 Batch & Compilation"},
     "save_manifest_btn": {"id": "Simpan Perubahan Manifest", "en": "Save Manifest Changes"},

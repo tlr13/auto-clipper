@@ -1,0 +1,12 @@
+{
+    "gemini-model-guard":  {
+                               "enabled":  true,
+                               "PreInvocation":  [
+                                                     {
+                                                         "type":  "command",
+                                                         "command":  "node \"D:\\antigravity\\Auto Clipper\\.agents\\hooks\\model-guard.mjs\"",
+                                                         "timeout":  10
+                                                     }
+                                                 ]
+                           }
+}

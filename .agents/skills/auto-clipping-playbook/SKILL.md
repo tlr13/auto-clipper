@@ -64,6 +64,35 @@ local Whisper + Gemini API + FFmpeg stack.
      `-movflags +faststart`. See
      [references/ffmpeg-recipes.md](./references/ffmpeg-recipes.md).
 
+7. **Transformative Editorial Mode (Instagram Reels Originality)**
+   - Superficial tweaks (mirroring, slight speed shifts, static borders, or
+     auto-captions alone) fail Instagram's *Unoriginal content* checks.
+   - Apply **Meaningful Enhancement** via `src/auto_clipper/editorial.py`:
+     manifest-first "Invisible Host" commentary + Gemini 3.8 TTS (`v1beta`) or
+     custom voiceover, non-linear **Cold-Open Climax Teaser** with auto-ducked
+     source audio (~16%), dynamic punch-in zoom (`setsar=1`), animated progress
+     bar, and editorial context badge. See
+     [references/transformative-editing.md](./references/transformative-editing.md).
+
+8. **Production Craft, Micro-Pacing, Color & Audio QC (`video-use` Hard Rules)**
+   - **30ms Audio Micro-Fades (`afade`):** Always apply 30ms fade-in/out on every
+     cut and jump-cut segment so audio boundaries never click or pop.
+   - **Auto HDR → SDR Tone Mapping & Bounded Color Grade (`grade.py`):** Probe
+     `color_transfer` (`smpte2084` / `arib-std-b67`) and convert HDR clips via
+     `zscale + tonemap=hable` before Rec.709 grading; clamp data-driven
+     `signalstats` corrections to ±8% contrast / ±10% gamma / ±6% saturation so
+     skin tones stay natural. Always escape Windows paths in `metadata=print`.
+   - **Tight Dead-Air Jump-Cuts + Output-Timeline Remapping (`pacing.py`):**
+     Cut internal pauses (≥ threshold) and isolated hesitation fillers only at
+     word boundaries (with 30–200ms padding), and **always** remap surviving
+     `WordTimestamp` coordinates onto the shortened output timeline before
+     generating `.ass` karaoke subtitles.
+   - **Anti-Flash Subtitle Chunking (`styling.py`):** Avoid `< 0.35s` subliminal
+     subtitle flashes by absorbing +1 tightly spoken word when within pixel width.
+   - **Two-Pass Linear Loudnorm & Visual Filmstrip QC (`qc.py`):** Offer
+     2-pass `linear=true` `-14 LUFS` / `-1.0 dBTP` mastering (`-c:v copy`) plus
+     on-demand Filmstrip + 16 kHz RMS Waveform + silence-gap QC PNG inspection.
+
 ## Verification Checklist After Pipeline Changes
 
 1. Run `python -m compileall -q src app tests` to catch syntax errors.

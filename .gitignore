@@ -4,6 +4,7 @@
 !.env.example
 cookies.txt
 data/cookies.txt
+data/studio_defaults.json
 data/uploads/*
 !data/uploads/.gitkeep
 

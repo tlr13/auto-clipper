@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,314 @@ SOCIAL_SYSTEM_INSTRUCTION = (
     "You are a viral short-form social media strategist writing high-CTR titles, "
     "scroll-stopping captions, and targeted hashtags for YouTube Shorts, TikTok, "
     "Instagram Reels, and Facebook Reels. Always keep titles punchy, never clickbait-spammy, "
-    "include clean creator credit when provided, and return strictly valid JSON matching the "
-    "requested schema."
+    "strictly platform-safe and advertiser/FYP-friendly (never use words that trigger "
+    "automated moderation or safety filters), include clean creator credit when provided, "
+    "and return strictly valid JSON matching the requested schema."
 )
+
+PLATFORM_SAFE_PROMPT_RULES = (
+    "STRICT PLATFORM SAFETY & MODERATION RULES (TikTok, YouTube Shorts, IG/FB Reels):\n"
+    "- NEVER use words or hashtags that trigger automated moderation, shadow-filtering, "
+    "safety review, or 'Not eligible for the For You feed' penalties—in BOTH English and "
+    "Bahasa Indonesia.\n"
+    "- Forbidden categories to avoid verbatim (even if spoken in the transcript or source title):\n"
+    "  1. Weapons, military vehicles/hardware, explosives & violence: e.g. 'tank', 'gun', "
+    "'rifle', 'pistol', 'weapon', 'bomb', 'explosion', 'grenade', 'shoot', 'kill', 'killed', "
+    "'murder', 'blood', 'gore', 'war', 'terror', 'attack', 'senjata', 'senapan', 'bom', "
+    "'ledakan', 'meledak', 'tembak', 'bunuh', 'dibunuh', 'darah', 'perang', 'teror', 'bacok'.\n"
+    "  2. Self-harm, dangerous acts, drugs, alcohol & gambling: e.g. 'suicide', 'overdose', "
+    "'drugs', 'cocaine', 'meth', 'weed', 'gambling', 'casino', 'scam', 'bunuh diri', "
+    "'narkoba', 'sabu', 'ganja', 'judi', 'judol', 'penipuan'.\n"
+    "  3. Harassment, demeaning labels, profanity, slurs & explicit terms: e.g. 'unhinged', "
+    "'psycho', 'lunatic', 'idiot', 'moron', 'freak', swear words, 'naked', 'nude', 'nsfw', "
+    "'sinting', 'tolol', 'bego', 'goblok', 'telanjang', 'bokep', 'porno'.\n"
+    "- ALWAYS paraphrase into vivid, natural, algorithm-safe wording instead! Examples:\n"
+    "  * 'thought a tank rolled in' -> 'thought a massive truck rolled in' / 'heard a wild boom'\n"
+    "  * 'most unhinged guide/woman' -> 'most chaotic guide' / 'most unpredictable encounter'\n"
+    "  * 'killed half the lobby' -> 'eliminated half the lobby' / 'dominated the whole match'\n"
+    "  * 'ledakan bom' -> 'suara dentuman kencang' / 'kejutan bikin kaget'\n"
+    "- NEVER put any blocked or sensitive term inside `#hashtags`."
+)
+
+# High-confidence deterministic replacements (safety net if LLM echoes risky words from transcript)
+MODERATION_WORD_REPLACEMENTS: dict[str, str] = {
+    # Multi-word phrases first
+    "bunuh diri": "krisis",
+    "self-harm": "crisis",
+    "self harm": "crisis",
+    # English: weapons, military, explosives & violence
+    "tank": "giant vehicle",
+    "tanks": "giant vehicles",
+    "bomb": "blast",
+    "bombs": "blasts",
+    "bombed": "crashed",
+    "explosion": "outburst",
+    "explosions": "outbursts",
+    "explode": "erupt",
+    "exploded": "erupted",
+    "grenade": "spark",
+    "grenades": "sparks",
+    "weapon": "gear",
+    "weapons": "gear",
+    "gun": "blaster",
+    "guns": "blasters",
+    "rifle": "blaster",
+    "rifles": "blasters",
+    "pistol": "blaster",
+    "pistols": "blasters",
+    "kill": "beat",
+    "kills": "eliminations",
+    "killed": "eliminated",
+    "killing": "dominating",
+    "murder": "defeat",
+    "murdered": "defeated",
+    "blood": "red",
+    "bloody": "intense",
+    "gore": "intense",
+    "terrorist": "villain",
+    "terrorism": "chaos",
+    # English: self-harm, drugs, scams
+    "suicide": "crisis",
+    "suicidal": "overwhelmed",
+    "overdose": "overload",
+    "cocaine": "substance",
+    "heroin": "substance",
+    "meth": "substance",
+    "fentanyl": "substance",
+    "scam": "trick",
+    "scammer": "trickster",
+    "scammers": "tricksters",
+    # English: harassment, derogatory labels, profanity, explicit
+    "unhinged": "wild",
+    "psychopath": "chaotic",
+    "psycho": "chaotic",
+    "lunatic": "chaotic",
+    "idiot": "clueless",
+    "idiots": "clueless",
+    "moron": "clueless",
+    "retard": "clueless",
+    "retarded": "clueless",
+    "bullshit": "nonsense",
+    "fucking": "freaking",
+    "fucked": "messed up",
+    "fucker": "troublemaker",
+    "fuck": "freaking",
+    "shit": "stuff",
+    "bitches": "rivals",
+    "bitch": "rival",
+    "asshole": "jerk",
+    "bastard": "jerk",
+    "naked": "censored",
+    "nude": "censored",
+    "nudes": "censored",
+    "porn": "censored",
+    "nsfw": "censored",
+    # Indonesian: weapons, violence, drugs, gambling, slurs, explicit
+    "pembunuhan": "insiden",
+    "membunuh": "mengalahkan",
+    "dibunuh": "dikalahkan",
+    "bunuh": "kalahkan",
+    "ledakan": "dentuman",
+    "meledak": "heboh",
+    "bom": "kejutan",
+    "senjata": "peralatan",
+    "senapan": "peralatan",
+    "granat": "peralatan",
+    "menembak": "membidik",
+    "ditembak": "terkena",
+    "tembak": "bidik",
+    "dibacok": "diserbu",
+    "bacok": "serbu",
+    "narkoba": "barang terlarang",
+    "sabu": "barang terlarang",
+    "ganja": "barang terlarang",
+    "judol": "permainan",
+    "judi": "permainan",
+    "sinting": "nekat",
+    "tolol": "polos",
+    "goblok": "polos",
+    "bego": "polos",
+    "bangsat": "nekat",
+    "bajingan": "nekat",
+    "kontol": "sensor",
+    "memek": "sensor",
+    "ngentot": "sensor",
+    "bokep": "sensor",
+    "porno": "sensor",
+    "telanjang": "sensor",
+}
+
+# Exact / token-level blocked hashtag words (including short roots that shouldn't substring-match)
+_BLOCKED_HASHTAG_TOKENS: frozenset[str] = frozenset(
+    {
+        *MODERATION_WORD_REPLACEMENTS.keys(),
+        "war",
+        "drug",
+        "drugs",
+        "weed",
+        "violence",
+        "violent",
+        "terror",
+        "gambling",
+        "casino",
+        "perang",
+        "teror",
+        "darah",
+        "penipuan",
+        "slot",
+    }
+)
+
+# Unambiguous longer stems rejected inside compound hashtags (e.g. #unhingedwoman)
+_BLOCKED_HASHTAG_SUBSTRINGS: tuple[str, ...] = (
+    "unhinged",
+    "suicide",
+    "suicidal",
+    "murder",
+    "explosion",
+    "grenade",
+    "weapon",
+    "terrorist",
+    "terrorism",
+    "cocaine",
+    "heroin",
+    "fentanyl",
+    "overdose",
+    "psychopath",
+    "psycho",
+    "lunatic",
+    "killed",
+    "killing",
+    "bloody",
+    "bullshit",
+    "fucking",
+    "fucked",
+    "fuck",
+    "bitch",
+    "asshole",
+    "bastard",
+    "retard",
+    "nsfw",
+    "porn",
+    "narkoba",
+    "pembunuhan",
+    "bunuhdiri",
+    "judol",
+    "sinting",
+    "goblok",
+    "bangsat",
+    "bajingan",
+    "kontol",
+    "memek",
+    "ngentot",
+    "bokep",
+    "porno",
+    "telanjang",
+)
+
+_SORTED_TRIGGER_TERMS = sorted(MODERATION_WORD_REPLACEMENTS.keys(), key=len, reverse=True)
+_TRIGGER_PATTERN = re.compile(
+    r"(?<!#)(?:\b(?P<art>an|a)\s+)?\b(?P<term>"
+    + "|".join(re.escape(term) for term in _SORTED_TRIGGER_TERMS)
+    + r")\b",
+    flags=re.IGNORECASE,
+)
+_INLINE_HASHTAG_PATTERN = re.compile(r"(?:(?<=^)|(?<=\s))#([A-Za-z0-9_]+)")
+_HASHTAG_TOKEN_SPLIT_PATTERN = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d+")
+
+
+def _is_blocked_hashtag(tag: str) -> bool:
+    """Return True if a hashtag body contains moderation-triggering vocabulary."""
+    body = tag.lstrip("#").strip()
+    if not body:
+        return True
+    lowered = body.lower()
+    if lowered in _BLOCKED_HASHTAG_TOKENS:
+        return True
+    tokens = [tok.lower() for tok in _HASHTAG_TOKEN_SPLIT_PATTERN.findall(body)]
+    if any(tok in _BLOCKED_HASHTAG_TOKENS for tok in tokens):
+        return True
+    return any(stem in lowered for stem in _BLOCKED_HASHTAG_SUBSTRINGS)
+
+
+def _match_case(template: str, replacement: str) -> str:
+    """Match uppercase / titlecase / lowercase styling of the original word."""
+    if not template or not replacement:
+        return replacement
+    if template.isupper():
+        return replacement.upper()
+    if template[0].isupper():
+        return replacement[0].upper() + replacement[1:]
+    return replacement.lower()
+
+
+def find_moderation_trigger_words(text: str) -> list[str]:
+    """Return unique lowercased moderation-trigger words/hashtags detected in `text`."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for match in _INLINE_HASHTAG_PATTERN.finditer(text):
+        raw_tag = f"#{match.group(1)}"
+        if _is_blocked_hashtag(raw_tag):
+            key = raw_tag.lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(key)
+    for match in _TRIGGER_PATTERN.finditer(text):
+        key = match.group("term").lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(key)
+    return found
+
+
+def sanitize_platform_safe_text(text: str) -> str:
+    """Replace moderation-trigger words and drop risky inline hashtags safely."""
+    if not text:
+        return text
+
+    # 1. Drop risky inline hashtags first so word replacements never break `#hashtag` syntax
+    def _filter_inline_hashtag(match: re.Match[str]) -> str:
+        raw_tag = match.group(0)
+        return "" if _is_blocked_hashtag(raw_tag) else raw_tag
+
+    cleaned = _INLINE_HASHTAG_PATTERN.sub(_filter_inline_hashtag, text)
+
+    # 2. Replace high-confidence trigger words/phrases with case & English article preservation
+    def _replace_trigger(match: re.Match[str]) -> str:
+        art = match.group("art")
+        term = match.group("term")
+        replacement = MODERATION_WORD_REPLACEMENTS.get(term.lower(), term)
+        styled = _match_case(term, replacement)
+        if not art:
+            return styled
+
+        needs_an = replacement[0].lower() in "aeiou"
+        if art.isupper() and term.isupper():
+            new_art = "AN" if needs_an else "A"
+        elif art[0].isupper():
+            new_art = "An" if needs_an else "A"
+        else:
+            new_art = "an" if needs_an else "a"
+        return f"{new_art} {styled}"
+
+    cleaned = _TRIGGER_PATTERN.sub(_replace_trigger, cleaned)
+
+    # 3. Clean duplicate horizontal whitespace per line while preserving intentional line breaks
+    lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in cleaned.splitlines()]
+    return "\n".join(lines).strip()
+
+
+def sanitize_social_caption_pack(pack: SocialCaptionPack) -> SocialCaptionPack:
+    """Return a platform-safe copy of `SocialCaptionPack` with sanitized text and hashtags."""
+    return pack.model_copy(
+        update={
+            "youtube_title": sanitize_platform_safe_text(pack.youtube_title),
+            "youtube_description": sanitize_platform_safe_text(pack.youtube_description),
+            "tiktok_caption": sanitize_platform_safe_text(pack.tiktok_caption),
+            "reels_caption": sanitize_platform_safe_text(pack.reels_caption),
+            "hashtags": _normalize_hashtags(pack.hashtags, safe_mode=True),
+        }
+    )
 
 
 class _LLMCaptionItem(BaseModel):
@@ -62,7 +368,7 @@ def _notify(cb: ProgressCallback | None, message: str) -> None:
         cb(message)
 
 
-def _normalize_hashtags(raw_tags: list[str]) -> list[str]:
+def _normalize_hashtags(raw_tags: list[str], *, safe_mode: bool = False) -> list[str]:
     seen: set[str] = set()
     cleaned: list[str] = []
     for tag in raw_tags:
@@ -71,6 +377,8 @@ def _normalize_hashtags(raw_tags: list[str]) -> list[str]:
             continue
         if not token.startswith("#"):
             token = f"#{token}"
+        if safe_mode and _is_blocked_hashtag(token):
+            continue
         key = token.lower()
         if key not in seen:
             seen.add(key)
@@ -105,6 +413,7 @@ def build_social_caption_prompt(
     transcript: Transcript | None = None,
     language: CaptionLanguage = "auto",
     creator_credit: str = "",
+    safe_mode: bool = True,
 ) -> str:
     """Build a single batched prompt to generate ready-to-upload captions for all clips."""
     lang_rules: dict[CaptionLanguage, str] = {
@@ -134,6 +443,8 @@ def build_social_caption_prompt(
             "- Avoid generic spam tags like #fypシ or #viral123; mix broad + niche tags."
         ),
     ]
+    if safe_mode:
+        header.append(PLATFORM_SAFE_PROMPT_RULES)
 
     clip_blocks: list[str] = []
     for idx, clip in enumerate(clips, start=1):
@@ -160,12 +471,14 @@ def generate_social_captions(
     skip_existing: bool = False,
     language: CaptionLanguage = "auto",
     creator_credit: str = "",
+    safe_mode: bool | None = None,
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
     on_batch_complete: Callable[[ClipManifest], None] | None = None,
     retry_delay_seconds: float = 2.0,
 ) -> ClipManifest:
     """Generate ready-to-upload social captions for clips in `manifest` in batched Gemini calls."""
+    use_safe_mode = settings.safe_social_captions if safe_mode is None else safe_mode
     target_indices = [
         idx
         for idx, clip in enumerate(manifest.candidates)
@@ -214,6 +527,7 @@ def generate_social_captions(
             transcript=transcript,
             language=language,
             creator_credit=creator_credit,
+            safe_mode=use_safe_mode,
         )
 
         clean_json, active_model = generate_structured_json(
@@ -239,8 +553,10 @@ def generate_social_captions(
                     youtube_description=item.youtube_description.strip(),
                     tiktok_caption=item.tiktok_caption.strip(),
                     reels_caption=item.reels_caption.strip(),
-                    hashtags=_normalize_hashtags(item.hashtags),
+                    hashtags=_normalize_hashtags(item.hashtags, safe_mode=use_safe_mode),
                 )
+                if use_safe_mode:
+                    pack = sanitize_social_caption_pack(pack)
                 updated_candidates[orig_idx] = updated_candidates[orig_idx].model_copy(
                     update={"social_caption": pack}
                 )

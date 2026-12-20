@@ -20,3 +20,8 @@ def test_settings_resolve_paths_relative_to_project_root(monkeypatch) -> None:
     assert settings.whisper_vad_filter is True
     assert settings.whisper_word_timestamps is True
     assert settings.audio_loudnorm is True
+    assert settings.safe_social_captions is True
+
+    monkeypatch.setenv("SAFE_SOCIAL_CAPTIONS", "false")
+    disabled_settings = Settings.load(env_file=Path("nonexistent.env"))
+    assert disabled_settings.safe_social_captions is False

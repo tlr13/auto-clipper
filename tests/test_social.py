@@ -16,7 +16,9 @@ from auto_clipper.social import (
     _LLMCaptionItem,
     build_social_caption_prompt,
     export_manifest_captions,
+    find_moderation_trigger_words,
     generate_social_captions,
+    sanitize_platform_safe_text,
     save_caption_sidecar,
     sync_existing_caption_sidecars,
 )
@@ -225,3 +227,115 @@ def test_social_captions_multi_tier_fallback_checkpoint_and_sidecar_sync(tmp_pat
     assert len(synced) == 2
     assert mp4_1.with_suffix(".caption.txt").is_file()
     assert mp4_2.with_suffix(".caption.txt").is_file()
+
+
+def test_build_social_caption_prompt_safe_mode_toggle(tmp_path: Path) -> None:
+    manifest = _sample_manifest(tmp_path)
+    safe_prompt = build_social_caption_prompt(
+        [manifest.candidates[0]],
+        source_title=manifest.source.title,
+        safe_mode=True,
+    )
+    assert "STRICT PLATFORM SAFETY & MODERATION RULES" in safe_prompt
+    assert "unhinged" in safe_prompt
+    assert "tank" in safe_prompt
+
+    raw_prompt = build_social_caption_prompt(
+        [manifest.candidates[0]],
+        source_title=manifest.source.title,
+        safe_mode=False,
+    )
+    assert "STRICT PLATFORM SAFETY & MODERATION RULES" not in raw_prompt
+
+
+def test_sanitize_platform_safe_text_replaces_triggers_and_preserves_safe_words() -> None:
+    # Real moderation-trigger examples (EN + ID + inline hashtags)
+    assert (
+        sanitize_platform_safe_text(
+            "ishowspeed really thought a tank rolled into the village #tank #ishowspeed"
+        )
+        == "ishowspeed really thought a giant vehicle rolled into the village #ishowspeed"
+    )
+    assert (
+        sanitize_platform_safe_text("Meeting an unhinged guide in Shanghai #UnhingedGuide #China")
+        == "Meeting a wild guide in Shanghai #China"
+    )
+    assert (
+        sanitize_platform_safe_text("I killed half the lobby! #killed #gaming")
+        == "I eliminated half the lobby! #gaming"
+    )
+    assert (
+        sanitize_platform_safe_text("Aksi bunuh diri di game & ledakan bom! #bom #narkoba #viral")
+        == "Aksi krisis di game & dentuman kejutan! #viral"
+    )
+    assert (
+        sanitize_platform_safe_text("Kai's Hype Accusation Explosion")
+        == "Kai's Hype Accusation Outburst"
+    )
+
+    # Whole-word & safe-word guard: never mangle innocent words
+    safe_line = (
+        "Thanks for the insane skills and basketball shot! "
+        "Anjing lucu di taman #thanks #skills #ChinaTravel"
+    )
+    assert sanitize_platform_safe_text(safe_line) == safe_line
+    assert find_moderation_trigger_words(safe_line) == []
+
+
+def test_generate_social_captions_sanitizes_leaked_moderation_words(tmp_path: Path) -> None:
+    manifest = _sample_manifest(tmp_path)
+    settings = Settings.load(env_file=Path("nonexistent.env"))
+
+    risky_json = _LLMCaptionBatchResponse(
+        captions=[
+            _LLMCaptionItem(
+                clip_index=1,
+                youtube_title="IShowSpeed Thought A Tank Rolled Into Village!",
+                youtube_description=(
+                    "Meeting an unhinged guide after a loud bomb! #shorts #tank #ChinaTravel"
+                ),
+                tiktok_caption="Wait, did a tank really roll in?! #tank #unhinged #ishowspeed",
+                reels_caption="Most unhinged moment ever! #UnhingedMoment #Reels",
+                hashtags=["#tank", "#unhinged", "#IShowSpeed", "#ChinaTravel", "#bomb"],
+            )
+        ]
+    ).model_dump_json()
+
+    fake_client = SimpleNamespace(
+        interactions=SimpleNamespace(
+            create=lambda **kwargs: SimpleNamespace(output_text=risky_json)
+        )
+    )
+
+    updated = generate_social_captions(
+        manifest,
+        settings,
+        only_selected=True,
+        client=fake_client,
+        retry_delay_seconds=0.0,
+    )
+    pack = updated.candidates[0].social_caption
+    assert pack is not None
+    assert "tank" not in pack.youtube_title.lower()
+    assert "giant vehicle" in pack.youtube_title.lower()
+    assert "unhinged" not in pack.youtube_description.lower()
+    assert "a wild guide" in pack.youtube_description.lower()
+    assert "#tank" not in pack.tiktok_caption.lower()
+    assert "#unhinged" not in pack.tiktok_caption.lower()
+    assert "#ishowspeed" in pack.tiktok_caption.lower()
+    assert pack.hashtags == ["#IShowSpeed", "#ChinaTravel"]
+    assert find_moderation_trigger_words(pack.to_copy_text()) == []
+
+    # When safe_mode=False is explicitly passed, raw LLM output is preserved
+    raw_updated = generate_social_captions(
+        manifest,
+        settings,
+        only_selected=True,
+        safe_mode=False,
+        client=fake_client,
+        retry_delay_seconds=0.0,
+    )
+    raw_pack = raw_updated.candidates[0].social_caption
+    assert raw_pack is not None
+    assert "Tank" in raw_pack.youtube_title
+    assert "#tank" in raw_pack.hashtags

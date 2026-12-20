@@ -11,7 +11,9 @@ from __future__ import annotations
 import subprocess
 import wave
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -22,6 +24,118 @@ from auto_clipper.models import Transcript, TranscriptSegment, WordTimestamp, fo
 ProgressCallback = Callable[[str], None]
 
 DEFAULT_WHISPER_CHUNK_SECONDS = 1200.0  # 20 minutes (~0.25 GiB STFT peak RAM)
+
+
+@lru_cache(maxsize=2)
+def _load_whisper_model(model_name: str, device: str, compute_type: str) -> Any:
+    """Load and cache a `faster_whisper.WhisperModel` across clips in the same session."""
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "faster-whisper is not installed. Run `pip install -e .[dev]` in your venv."
+        ) from exc
+    return WhisperModel(model_name, device=device, compute_type=compute_type)
+
+
+def transcribe_clip_slice(
+    media_path: Path,
+    start_seconds: float,
+    end_seconds: float,
+    settings: Settings,
+    *,
+    time_offset_seconds: float = 0.0,
+    ffmpeg_bin: str | None = None,
+    task: str = "transcribe",
+    progress_callback: ProgressCallback | None = None,
+) -> Transcript:
+    """Transcribe ONLY `[start_seconds, end_seconds]` of `media_path` for exact karaoke sync.
+
+    Decodes the exact slice directly to 16 kHz mono float32 PCM via FFmpeg (zero temp WAV files)
+    and emits word-level timestamps shifted by `time_offset_seconds`.
+    """
+    duration = end_seconds - start_seconds
+    if duration <= 0.2 or not media_path.is_file():
+        return Transcript(language="auto", segments=[])
+
+    ffmpeg_exe = ffmpeg_bin or settings.resolve_ffmpeg_bin()
+    if not ffmpeg_exe:
+        raise RuntimeError("FFmpeg is required to extract clip audio for subtitle sync.")
+
+    cmd = [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{max(0.0, start_seconds):.3f}",
+        "-t",
+        f"{duration:.3f}",
+        "-i",
+        str(media_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "f32le",
+        "-",
+    ]
+    res = subprocess.run(cmd, capture_output=True, check=False, timeout=90)
+    if res.returncode != 0 or not res.stdout:
+        return Transcript(language="auto", segments=[])
+
+    audio = np.frombuffer(res.stdout, dtype=np.float32)
+    if len(audio) < 800:
+        return Transcript(language="auto", segments=[])
+
+    _notify(
+        progress_callback,
+        f"Menyinkronkan subtitle presisi kata per kata (Whisper `{settings.whisper_model}`)...",
+    )
+    model = _load_whisper_model(
+        settings.whisper_model,
+        settings.whisper_device,
+        settings.whisper_compute_type,
+    )
+    raw_segments, info = model.transcribe(
+        audio,
+        task=task,
+        vad_filter=settings.whisper_vad_filter,
+        word_timestamps=True,
+        beam_size=5,
+    )
+    detected_lang = getattr(info, "language", None) or "auto"
+
+    segments: list[TranscriptSegment] = []
+    for seg in raw_segments:
+        text = (seg.text or "").strip()
+        if not text:
+            continue
+        words: list[WordTimestamp] = []
+        if getattr(seg, "words", None):
+            for w in seg.words:
+                w_text = (w.word or "").strip()
+                if not w_text:
+                    continue
+                w_start = max(0.0, time_offset_seconds + float(w.start))
+                w_end = max(w_start + 0.04, time_offset_seconds + float(w.end))
+                words.append(
+                    WordTimestamp(start=round(w_start, 3), end=round(w_end, 3), word=w_text)
+                )
+        seg_start = max(0.0, time_offset_seconds + float(seg.start))
+        seg_end = max(seg_start, time_offset_seconds + float(seg.end))
+        segments.append(
+            TranscriptSegment(
+                start=round(seg_start, 3),
+                end=round(seg_end, 3),
+                text=text,
+                words=words,
+            )
+        )
+
+    return Transcript(language=detected_lang, segments=segments)
 
 
 def _notify(cb: ProgressCallback | None, message: str) -> None:

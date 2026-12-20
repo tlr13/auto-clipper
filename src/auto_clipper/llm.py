@@ -110,7 +110,7 @@ def create_gemini_interaction_with_fallback(
     *,
     primary_model: str,
     fallback_model: str,
-    prompt: str,
+    prompt: Any,
     schema: dict[str, Any],
     system_instruction: str,
     retry_delay_seconds: float = 2.0,

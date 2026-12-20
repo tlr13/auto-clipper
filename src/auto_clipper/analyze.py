@@ -24,6 +24,7 @@ from auto_clipper.models import (
     format_timestamp,
 )
 from auto_clipper.postprocess import chunk_transcript, extract_heatmap_peaks
+from auto_clipper.social import sanitize_platform_safe_text
 
 ProgressCallback = Callable[[str], None]
 
@@ -35,9 +36,11 @@ _strip_json_fences = strip_json_fences
 SYSTEM_INSTRUCTION = (
     "You are a senior short-form viral video editor for YouTube Shorts, TikTok, and "
     "Instagram Reels. You select self-contained, high-retention highlight clips with "
-    "strong opening hooks and clean endings. Always anchor timestamps accurately to the "
-    "numeric second timestamps in the transcript and return strictly valid JSON matching "
-    "the requested schema."
+    "strong opening hooks and clean endings. Always keep clip titles and hook lines "
+    "strictly platform-safe and advertiser/FYP-friendly (avoid moderation-trigger words "
+    "such as weapons/military terms, violence, slurs, profanity, or demeaning labels). "
+    "Always anchor timestamps accurately to the numeric second timestamps in the transcript "
+    "and return strictly valid JSON matching the requested schema."
 )
 
 GLOBAL_RANK_SYSTEM_INSTRUCTION = (
@@ -58,7 +61,13 @@ BOUNDARY_POLISH_SYSTEM_INSTRUCTION = (
 class LLMClipItem(BaseModel):
     """Minimal schema generated directly by the LLM (excludes local UI/heatmap state)."""
 
-    title: str = Field(..., description="Short, catchy clip title in the video's language.")
+    title: str = Field(
+        ...,
+        description=(
+            "Ultra-punchy, mobile-banner-friendly clip title (3-7 words, <= 40 chars, no emojis) "
+            "in the video's language."
+        ),
+    )
     hook_line: str = Field(
         ...,
         description="Punchy opening line or hook spoken in the first 3 seconds of the clip.",
@@ -186,7 +195,13 @@ def build_analysis_prompt(
             "3. Ensure end_seconds > start_seconds and every clip ends on a complete thought.\n"
             "4. Write title, hook_line, and reason in the same language as the transcript.\n"
             "5. Avoid first-person pronouns ('I', 'me', 'my', 'saya', 'aku') in `title`; "
-            "frame titles objectively or by the speaker's name/role."
+            "frame titles objectively or by the speaker's name/role.\n"
+            "6. Keep `title` and `hook_line` 100% platform-safe for TikTok/YouTube/Reels "
+            "automated moderation: avoid weapons/military/explosive/violence words ('tank', "
+            "'gun', 'bomb', 'explosion', 'kill', 'murder', 'blood', 'senjata', 'bom', 'bunuh'), "
+            "drugs/gambling/self-harm terms, profanity, and demeaning labels ('unhinged', "
+            "'psycho', 'idiot', 'sinting', 'goblok')—paraphrase safely into vivid, engaging "
+            "wording."
         ),
     ]
 
@@ -314,10 +329,15 @@ def select_clips(
         for item in parsed.clips:
             if item.end_seconds <= item.start_seconds:
                 continue
+            clip_title = item.title.strip()
+            clip_hook = item.hook_line.strip()
+            if settings.safe_social_captions:
+                clip_title = sanitize_platform_safe_text(clip_title)
+                clip_hook = sanitize_platform_safe_text(clip_hook)
             candidates.append(
                 ClipCandidate(
-                    title=item.title.strip(),
-                    hook_line=item.hook_line.strip(),
+                    title=clip_title,
+                    hook_line=clip_hook,
                     start_seconds=round(item.start_seconds, 3),
                     end_seconds=round(item.end_seconds, 3),
                     reason=item.reason.strip(),

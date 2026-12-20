@@ -6,6 +6,7 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 try:
     from dotenv import load_dotenv
@@ -76,6 +77,21 @@ def ensure_binary_dir_in_path(binary_name: str) -> str | None:
     return resolved
 
 
+def resolve_ytdlp_js_opts() -> dict[str, Any]:
+    """Return `yt-dlp` JS runtime opts (deno/node/bun/quickjs) for YouTube EJS challenges."""
+    runtimes: dict[str, dict[str, str]] = {}
+    for runtime in ("deno", "node", "bun", "quickjs"):
+        binary = resolve_binary(runtime)
+        if binary:
+            runtimes[runtime] = {"path": binary}
+    if not runtimes:
+        return {}
+    return {
+        "js_runtimes": runtimes,
+        "remote_components": ["ejs:github"],
+    }
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime settings loaded from environment variables and `.env`."""
@@ -113,8 +129,10 @@ class Settings:
     assets_dir: Path = PROJECT_ROOT / "assets"
     fonts_dir: Path = PROJECT_ROOT / "assets" / "fonts"
     models_dir: Path = PROJECT_ROOT / "assets" / "models"
+    audio_dir: Path = PROJECT_ROOT / "assets" / "audio"
     uploads_dir: Path = PROJECT_ROOT / "data" / "uploads"
     cookies_path: Path = PROJECT_ROOT / "data" / "cookies.txt"
+    studio_defaults_path: Path = PROJECT_ROOT / "data" / "studio_defaults.json"
     llm_provider: str = "gemini"
     openai_api_key: str = ""
     openai_base_url: str = ""
@@ -122,6 +140,9 @@ class Settings:
     enable_multi_pass_refinement: bool = True
     enable_audio_pause_snap: bool = True
     enable_face_tracking: bool = True
+    safe_social_captions: bool = True
+    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    gemini_tts_fallback_model: str = "gemini-3.8-flash-lite-tts"
 
     @classmethod
     def load(cls, env_file: Path | None = None) -> Settings:
@@ -169,12 +190,18 @@ class Settings:
             assets_dir=assets_dir,
             fonts_dir=assets_dir / "fonts",
             models_dir=assets_dir / "models",
+            audio_dir=assets_dir / "audio",
             uploads_dir=data_dir / "uploads",
             cookies_path=cookies_path,
+            studio_defaults_path=data_dir / "studio_defaults.json",
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip(),
             gemini_fallback_model=os.getenv(
                 "GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
+            ).strip(),
+            gemini_tts_model=os.getenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip(),
+            gemini_tts_fallback_model=os.getenv(
+                "GEMINI_TTS_FALLBACK_MODEL", "gemini-3.8-flash-lite-tts"
             ).strip(),
             llm_provider=provider,
             openai_api_key=openai_key,
@@ -183,6 +210,7 @@ class Settings:
             enable_multi_pass_refinement=_env_bool("ENABLE_MULTI_PASS_REFINEMENT", True),
             enable_audio_pause_snap=_env_bool("ENABLE_AUDIO_PAUSE_SNAP", True),
             enable_face_tracking=_env_bool("ENABLE_FACE_TRACKING", True),
+            safe_social_captions=_env_bool("SAFE_SOCIAL_CAPTIONS", True),
             audio_first_youtube=_env_bool("AUDIO_FIRST_YOUTUBE", True),
             prefer_youtube_captions=_env_bool("PREFER_YOUTUBE_CAPTIONS", True),
             enable_audio_excitement=_env_bool("ENABLE_AUDIO_EXCITEMENT", True),

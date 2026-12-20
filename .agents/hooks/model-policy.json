@@ -1,0 +1,7 @@
+{
+    "project":  "Auto Clipper",
+    "tier":  "standard",
+    "geminiOnly":  true,
+    "recommended":  "Orchestrator (Neon) — atau Gemini 4 Neon (High) untuk debug FFmpeg/postprocess",
+    "overrideTag":  "[override]"
+}

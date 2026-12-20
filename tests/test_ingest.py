@@ -135,3 +135,67 @@ def test_ingest_youtube_audio_only_uses_audio_cache(monkeypatch, tmp_path: Path)
     assert extract_calls == [False]
     assert source.local_path == cached_audio
     assert source.is_audio_only is True
+
+
+def test_resolve_ytdlp_js_opts_detects_installed_runtime(monkeypatch) -> None:
+    from auto_clipper.config import resolve_ytdlp_js_opts
+
+    monkeypatch.setattr(
+        "auto_clipper.config.resolve_binary",
+        lambda name: "/usr/bin/node" if name == "node" else None,
+    )
+    opts = resolve_ytdlp_js_opts()
+    assert opts["js_runtimes"] == {"node": {"path": "/usr/bin/node"}}
+    assert "ejs:github" in opts["remote_components"]
+
+
+def test_ingest_youtube_audio_only_retries_on_403_and_falls_back_to_hls(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "inputs"
+    out_dir.mkdir()
+    download_attempts: list[dict] = []
+
+    class FlakyAudioYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            if not download:
+                return {"id": "vid403", "title": "Anti-403 Stream", "duration": 900}
+            download_attempts.append(self.opts)
+            if len(download_attempts) == 1:
+                (out_dir / "vid403_audio.m4a.part").write_bytes(b"partial")
+                raise RuntimeError(
+                    "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+                )
+            # Strategy 2 succeeds with HLS audio saved as `.mp4`
+            out_file = out_dir / "vid403_audio.mp4"
+            out_file.write_bytes(b"hls-audio-bytes")
+            return {"id": "vid403", "ext": "mp4"}
+
+        def prepare_filename(self, _info):
+            return str(out_dir / "vid403_audio.mp4")
+
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FlakyAudioYDL))
+
+    src = ingest_youtube(
+        "https://www.youtube.com/watch?v=vid403",
+        out_dir,
+        audio_only=True,
+    )
+    assert len(download_attempts) == 2
+    assert src.local_path == out_dir / "vid403_audio.mp4"
+    assert src.is_audio_only is True
+    assert not (out_dir / "vid403_audio.m4a.part").exists()
+

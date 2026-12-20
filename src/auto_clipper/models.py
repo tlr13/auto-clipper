@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 SourceType = Literal["youtube", "local", "gdrive"]
+DiscoveryPlatform = Literal["youtube", "twitch", "both"]
 MomentMix = Literal["balanced", "action", "dialogue"]
 LLMProvider = Literal["gemini", "openrouter", "openai_compatible", "ollama"]
 HardwareEncoderChoice = Literal["auto", "nvenc", "qsv", "amf", "cpu"]
@@ -29,9 +30,17 @@ FacecamPosition = Literal[
     "bottom_right",
 ]
 CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
+SubtitleSource = Literal["gemini_audio", "whisper", "captions"]
+SubtitleTranslationMode = Literal["none", "bilingual_en", "translate_en"]
 CaptionLanguage = Literal["auto", "en", "id"]
 TextCaseMode = Literal["theme", "uppercase", "original", "title"]
 HookDurationMode = Literal["timed", "entire"]
+HookTextSource = Literal["title", "hook_line"]
+HookBannerStyle = Literal["dark_box", "white_pill", "yellow_pill", "black_pill"]
+EditorialIntroMode = Literal["cold_open", "overlay_duck"]
+VoiceoverSource = Literal["none", "ai_tts", "custom_file"]
+TTSVoiceName = Literal["Puck", "Kore", "Charon", "Fenrir", "Aoede", "Zephyr"]
+ColorGradePreset = Literal["none", "auto", "subtle", "neutral_punch", "warm_cinematic"]
 WatermarkType = Literal["text", "image"]
 WatermarkPosition = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"]
 RenderMode = Literal["separate", "merged"]
@@ -110,6 +119,7 @@ class TranscriptSegment(BaseModel):
     end: float = Field(..., ge=0.0)
     text: str
     words: list[WordTimestamp] = Field(default_factory=list)
+    translation_en: str | None = None
 
     @model_validator(mode="after")
     def validate_range(self) -> TranscriptSegment:
@@ -183,6 +193,28 @@ class SocialCaptionPack(BaseModel):
         return "\n".join(sections).strip() + "\n"
 
 
+class EditorialCommentary(BaseModel):
+    """Original host commentary script & metadata for transformative Reels/Shorts editing."""
+
+    intro_script: str = Field(
+        default="",
+        description="Punchy 1-2 sentence narrator commentary hook (8-18 words, ~2.5-4.5s spoken).",
+    )
+    outro_script: str = Field(
+        default="",
+        description="Optional short closing question/takeaway to spark comments (6-12 words).",
+    )
+    context_badge: str = Field(
+        default="",
+        description="Short 2-3 word editorial badge (e.g. STREAM BREAKDOWN, ANALISIS KLIP).",
+    )
+    delivery_style: str = Field(
+        default="energetic, curious short-form host with crisp pacing",
+        description="Vocal direction passed to Gemini 3.8 TTS speech_metadata.style.",
+    )
+    language: CaptionLanguage = "auto"
+
+
 class ClipCandidate(BaseModel):
     """A candidate highlight clip proposed by the AI analyzer."""
 
@@ -223,9 +255,21 @@ class ClipCandidate(BaseModel):
         default=True,
         description="Whether this candidate is approved for FFmpeg rendering.",
     )
+    is_manual: bool = Field(
+        default=False,
+        description="True when this clip range was added manually by the user.",
+    )
+    needs_auto_title: bool = Field(
+        default=False,
+        description="True when title & hook should be auto-generated from the clip slice.",
+    )
     social_caption: SocialCaptionPack | None = Field(
         default=None,
         description="Optional ready-to-upload captions for YouTube Shorts, TikTok, and Reels.",
+    )
+    editorial_commentary: EditorialCommentary | None = Field(
+        default=None,
+        description="Optional original narrator commentary for Transformative Editorial Mode.",
     )
 
     @model_validator(mode="after")
@@ -253,6 +297,27 @@ class ClipCandidate(BaseModel):
         return round(min(10.0, base + heatmap_bonus + excitement_bonus), 2)
 
 
+class ManualClipSpec(BaseModel):
+    """User-supplied timestamp range with optional title/hook for manual VOD clipping."""
+
+    start_seconds: float = Field(..., ge=0.0, description="Manual clip start time in seconds.")
+    end_seconds: float = Field(..., gt=0.0, description="Manual clip end time in seconds.")
+    title: str = Field(
+        default="",
+        description="Optional clip title; empty means auto-generate from clip audio/transcript.",
+    )
+    hook_line: str = Field(default="", description="Optional opening hook text.")
+    reason: str = Field(default="", description="Optional note explaining why this moment matters.")
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> ManualClipSpec:
+        if self.end_seconds <= self.start_seconds:
+            raise ValueError(
+                "Manual clip end_seconds must be strictly greater than start_seconds."
+            )
+        return self
+
+
 class ClipSelectionResponse(BaseModel):
     """Structured response schema returned by LLM clip analysis."""
 
@@ -276,12 +341,16 @@ class RenderOptions(BaseModel):
     enable_face_tracking: bool = False
     crop_x_percent: float | None = Field(default=None, ge=0.0, le=100.0)
     caption_style: CaptionStyle = "none"
+    subtitle_source: SubtitleSource = "whisper"
+    subtitle_translation: SubtitleTranslationMode = "none"
     caption_font: str = ""
     caption_font_size: int | None = Field(default=None, ge=20, le=160)
     text_case: TextCaseMode = "theme"
     subtitle_y_percent: float | None = Field(default=None, ge=5.0, le=95.0)
     subtitle_offset_seconds: float = Field(default=0.0, ge=-3.0, le=3.0)
     show_opening_hook: bool = False
+    hook_banner_style: HookBannerStyle = "dark_box"
+    hook_text_source: HookTextSource = "title"
     hook_duration_mode: HookDurationMode = "timed"
     opening_hook_seconds: float = Field(default=4.5, ge=1.0, le=15.0)
     title_font: str = ""
@@ -307,6 +376,30 @@ class RenderOptions(BaseModel):
     hook_sfx_enabled: bool = False
     hook_sfx_path: Path | None = None
     hook_sfx_volume: float = Field(default=0.80, ge=0.0, le=1.0)
+    # Transformative Editorial Mode (Instagram Reels Originality & Meaningful Enhancement)
+    transformative_mode: bool = False
+    editorial_intro_mode: EditorialIntroMode = "cold_open"
+    voiceover_source: VoiceoverSource = "none"
+    voiceover_language: CaptionLanguage = "auto"
+    voiceover_voice: TTSVoiceName = "Puck"
+    voiceover_custom_path: Path | None = None
+    voiceover_volume: float = Field(default=1.15, ge=0.2, le=2.5)
+    voiceover_duck_volume: float = Field(default=0.16, ge=0.0, le=0.6)
+    enable_dynamic_zoom: bool = False
+    dynamic_zoom_scale: float = Field(default=1.08, ge=1.02, le=1.20)
+    dynamic_zoom_interval: float = Field(default=4.0, ge=2.0, le=10.0)
+    show_progress_bar: bool = False
+    progress_bar_color: str = "0xF22914"
+    show_editorial_badge: bool = False
+    editorial_badge_text: str = ""
+    # Color grading, HDR->SDR tonemapping, dead-air jump-cuts, & broadcast audio mastering
+    color_grade: ColorGradePreset = "none"
+    auto_hdr_tonemap: bool = True
+    enable_dead_air_cut: bool = False
+    dead_air_threshold_seconds: float = Field(default=0.70, ge=0.35, le=2.5)
+    remove_filler_words: bool = True
+    enable_audio_edge_fades: bool = True
+    two_pass_loudnorm: bool = False
     # Cutting precision, naming, encoder & batch mode
     enable_audio_pause_snap: bool = False
     file_name_prefix: str = ""
@@ -314,6 +407,7 @@ class RenderOptions(BaseModel):
     hardware_encoder: HardwareEncoderChoice = "auto"
     render_mode: RenderMode = "separate"
     compilation_title: str = ""
+    allow_full_video_fallback: bool = False
 
 
 class RenderedClip(BaseModel):
@@ -323,6 +417,9 @@ class RenderedClip(BaseModel):
     output_path: Path
     duration_seconds: float
     candidate_index: int | None = None
+    loudness_lufs: float | None = None
+    true_peak_dbtp: float | None = None
+    dead_air_removed_seconds: float = 0.0
 
 
 class FailedClipRender(BaseModel):
@@ -339,6 +436,7 @@ class PipelineResult(BaseModel):
     source: VideoSource
     transcript_path: Path
     manifest_path: Path | None = None
+    manifest: ClipManifest | None = None
     clips: list[RenderedClip] = Field(default_factory=list)
     failed_clips: list[FailedClipRender] = Field(default_factory=list)
     compilation_path: Path | None = None
@@ -346,12 +444,13 @@ class PipelineResult(BaseModel):
 
 
 class DiscoveredVideo(BaseModel):
-    """A viral candidate video returned by Auto Video Discovery."""
+    """A viral candidate video returned by Auto Video Discovery (YouTube or Twitch)."""
 
     video_id: str
     title: str
     url: str
     channel: str
+    platform: Literal["youtube", "twitch", "other"] = "youtube"
     thumbnail_url: str | None = None
     duration_seconds: float | None = None
     view_count: int | None = None

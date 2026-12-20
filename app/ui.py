@@ -10,30 +10,61 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from auto_clipper.audio_assets import (
+    StudioDefaults,
+    ensure_default_audio_assets,
+    list_available_bgm,
+    list_available_sfx,
+    load_studio_defaults,
+    save_studio_defaults,
+)
 from auto_clipper.config import Settings
 from auto_clipper.cookies import clear_cookies, inspect_cookies_file, save_cookies
 from auto_clipper.discover import DISCOVERY_PRESETS, discover_viral_videos
+from auto_clipper.editorial import (
+    TTS_VOICE_CATALOG,
+    evaluate_transformative_readiness,
+    generate_editorial_commentary,
+)
 from auto_clipper.encoders import detect_video_encoder
 from auto_clipper.gdrive import is_google_drive_url
 from auto_clipper.i18n import UILanguage, t
 from auto_clipper.ingest import save_uploaded_bytes
 from auto_clipper.llm import DEFAULT_PROVIDER_BASE_URLS, DEFAULT_PROVIDER_MODELS
+from auto_clipper.manual import (
+    append_manual_clips_to_manifest,
+    create_manual_manifest,
+    parse_manual_clip_lines,
+    parse_timestamp_to_seconds,
+    populate_manual_clip_titles,
+)
 from auto_clipper.models import (
     CaptionLanguage,
     CaptionStyle,
     ClipCandidate,
     ClipManifest,
+    ColorGradePreset,
     DiscoveredVideo,
+    DiscoveryPlatform,
+    EditorialCommentary,
+    EditorialIntroMode,
     FacecamPosition,
     HardwareEncoderChoice,
+    HookBannerStyle,
     HookDurationMode,
+    HookTextSource,
     LayoutMode,
     LLMProvider,
+    ManualClipSpec,
     MomentMix,
     PipelineResult,
     RenderMode,
     RenderOptions,
+    SubtitleSource,
+    SubtitleTranslationMode,
     TextCaseMode,
+    TTSVoiceName,
+    VoiceoverSource,
     WatermarkPosition,
     WatermarkType,
     format_timestamp,
@@ -46,6 +77,7 @@ from auto_clipper.pipeline import (
     render_manifest,
     save_manifest,
 )
+from auto_clipper.qc import render_timeline_filmstrip
 from auto_clipper.social import (
     export_manifest_captions,
     generate_social_captions,
@@ -116,6 +148,30 @@ CAPTION_LABELS: dict[CaptionStyle, str] = {
     "none": "Tanpa Subtitle",
 }
 
+SUBTITLE_SOURCE_LABELS: dict[SubtitleSource, str] = {
+    "gemini_audio": "Gemini Audio Multimodal (Terbaik Campur Bahasa + Bilingual — 1 req/klip)",
+    "whisper": "Whisper Per-Klip (Lokal 0 Token — Cocok 1 Bahasa)",
+    "captions": "Transkrip / YouTube Captions (Instan, bisa delay di live stream)",
+}
+
+SUBTITLE_TRANSLATION_LABELS: dict[SubtitleTranslationMode, str] = {
+    "translate_en": "1 Baris English (Rekomendasi Akun Global / Campur Bahasa)",
+    "none": "Bahasa Asli Saja (Rekomendasi Akun Indonesia)",
+    "bilingual_en": "Bilingual 2 Baris (Asli + Terjemahan English di Bawah)",
+}
+
+HOOK_TEXT_SOURCE_LABELS: dict[HookTextSource, str] = {
+    "title": "Judul Singkat Klip (Besar & Tegas — Rekomendasi)",
+    "hook_line": "Kutipan Awal Dialog (Hook Line)",
+}
+
+HOOK_BANNER_STYLE_LABELS: dict[HookBannerStyle, str] = {
+    "white_pill": "⬜ Putih Bulat · Teks Hitam (Gaya Reels / TikTok)",
+    "yellow_pill": "🟨 Kuning Bulat · Teks Hitam (Viral Highlight)",
+    "black_pill": "⬛ Hitam Bulat · Teks Putih (Modern Pill)",
+    "dark_box": "🎬 Kotak Gelap Klasik · Teks Putih (ASS)",
+}
+
 CAPTION_LANG_LABELS: dict[CaptionLanguage, str] = {
     "auto": "Otomatis (Ikuti bahasa video)",
     "en": "English (Target Global / US)",
@@ -144,6 +200,38 @@ WATERMARK_POS_LABELS: dict[WatermarkPosition, str] = {
     "bottom_left": "Kiri Bawah",
     "center": "Tengah",
 }
+
+VOICEOVER_SOURCE_LABELS: dict[VoiceoverSource, str] = {
+    "ai_tts": "🎙️ AI Host Otomatis (Gemini 3.8 TTS — Rekomendasi IG Reels)",
+    "custom_file": "🎧 Upload Rekaman Suara Sendiri (MP3 / WAV / M4A)",
+    "none": "Tanpa Voiceover (Visual Transformatif Saja)",
+}
+
+EDITORIAL_INTRO_MODE_LABELS: dict[EditorialIntroMode, str] = {
+    "cold_open": "⚡ Cold-Open Teaser Klimaks + Narator (Struktur Non-Linear — Terbaik)",
+    "overlay_duck": "🎚️ Overlay di Awal Klip + Auto-Duck Audio Asli (Durasi Tetap)",
+}
+
+COLOR_GRADE_LABELS: dict[ColorGradePreset, str] = {
+    "none": "Asli (Tanpa Color Grading)",
+    "auto": "✨ Auto Per-Clip (Signalstats Terukur ±8%)",
+    "subtle": "Subtle Clean (Kontras Halus & Natural)",
+    "neutral_punch": "Neutral Punch (S-Curve Tajam & Cerah)",
+    "warm_cinematic": "Warm Cinematic (Hangat & Film Look)",
+}
+
+
+def _on_transformative_toggle() -> None:
+    """Sync default editorial & pacing presets safely before widgets instantiate."""
+    enabled = bool(st.session_state.get("studio_transformative_mode", False))
+    st.session_state["studio_vo_source"] = "ai_tts" if enabled else "none"
+    st.session_state["studio_dyn_zoom"] = enabled
+    st.session_state["studio_progress_bar"] = enabled
+    st.session_state["studio_editorial_badge"] = enabled
+    # Keep dead-air jump-cut opt-in so gaming/action clips preserve exact user-trimmed duration
+    if not enabled:
+        st.session_state["studio_dead_air_cut"] = False
+    st.session_state["studio_color_grade"] = "auto" if enabled else "none"
 
 
 def _persist_uploaded_asset(uploaded_file: object, uploads_dir: Path, prefix: str) -> Path | None:
@@ -559,6 +647,9 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool,
             if st.button(t("load_manifest", lang), width="stretch"):
                 st.session_state["active_manifest"] = load_manifest(selected_file)
                 st.session_state["active_manifest_path"] = selected_file
+                st.session_state["manifest_ui_ver"] = (
+                    int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                )
                 st.session_state["render_result"] = None
                 st.session_state["last_render_options"] = None
                 st.session_state["last_status_error"] = None
@@ -597,6 +688,94 @@ def _queue_discovery(source_input: str, source_type: str, label: str) -> None:
     st.session_state["last_status_error"] = None
     st.session_state["last_status_notice"] = None
     st.rerun()
+
+
+def _queue_manual_job(
+    source_input: str,
+    source_type: str,
+    label: str,
+    specs: list[ManualClipSpec],
+    *,
+    auto_title_when_blank: bool,
+    auto_title_now: bool,
+    title_language: CaptionLanguage,
+) -> None:
+    """Queue a Manual Timestamp manifest creation job in the prominent top status panel."""
+    st.session_state["pending_manual"] = {
+        "source_input": source_input,
+        "source_type": source_type,
+        "label": label,
+        "specs": [s.model_dump() for s in specs],
+        "auto_title_when_blank": auto_title_when_blank,
+        "auto_title_now": auto_title_now,
+        "title_language": title_language,
+    }
+    st.session_state["last_status_error"] = None
+    st.session_state["last_status_notice"] = None
+    st.rerun()
+
+
+def _run_manual_job(job: dict[str, object], settings: Settings) -> None:
+    """Execute Manual Timestamp manifest setup (metadata-only + optional clip auto-titling)."""
+    started = time.perf_counter()
+    label = str(job.get("label") or "Klip Manual")
+    raw_specs = job.get("specs") or []
+    specs = [ManualClipSpec.model_validate(item) for item in raw_specs]  # type: ignore[union-attr]
+    auto_when_blank = bool(job.get("auto_title_when_blank", True))
+    auto_now = bool(job.get("auto_title_now", True))
+    title_lang: CaptionLanguage = str(job.get("title_language") or "auto")  # type: ignore[assignment]
+
+    with st.status(
+        f"✂️ Menyiapkan {len(specs)} klip manual dari '{label}'...",
+        expanded=True,
+    ) as status_box:
+        try:
+
+            def _log(msg: str) -> None:
+                elapsed = time.perf_counter() - started
+                st.write(f"• `[+{elapsed:.1f}s]` {msg}")
+
+            manifest, manifest_path = create_manual_manifest(
+                str(job["source_input"]),
+                str(job["source_type"]),  # type: ignore[arg-type]
+                specs,
+                settings,
+                auto_title_when_blank=auto_when_blank,
+                auto_title_now=auto_now,
+                title_language=title_lang,
+                progress_callback=_log,
+            )
+            total_s = time.perf_counter() - started
+            st.session_state["active_manifest"] = manifest
+            st.session_state["active_manifest_path"] = manifest_path
+            st.session_state["manifest_ui_ver"] = (
+                int(st.session_state.get("manifest_ui_ver", 0)) + 1
+            )
+            st.session_state["render_result"] = None
+            st.session_state["last_status_error"] = None
+            pending_auto = sum(1 for c in manifest.candidates if c.needs_auto_title)
+            auto_note = (
+                f" ({pending_auto} klip akan dibuatkan judul otomatis saat Render)"
+                if pending_auto > 0
+                else ""
+            )
+            st.session_state["last_status_notice"] = (
+                f"Klip manual siap dalam {total_s:.1f} detik! "
+                f"{len(manifest.candidates)} klip dari **{manifest.source.title}**{auto_note} "
+                "siap direview & dirender di **Tahap 2**."
+            )
+            status_box.update(
+                label=(
+                    f"Klip manual siap ({total_s:.1f} dtk) — "
+                    f"{len(manifest.candidates)} klip dimuat ke Studio!"
+                ),
+                state="complete",
+                expanded=False,
+            )
+        except Exception as exc:
+            st.session_state["last_status_error"] = str(exc)
+            status_box.update(label="Gagal menyiapkan klip manual", state="error", expanded=True)
+            st.error(str(exc))
 
 
 def _run_discovery(
@@ -650,32 +829,72 @@ def _run_discovery(
 
 
 def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
-    """Render Viral Video Auto-Discovery tab with cookies support."""
+    """Render Viral Video Auto-Discovery tab for YouTube & Twitch with cookies support."""
     st.caption(
-        "Cari video/VOD yang sedang naik cepat berdasarkan **Viral Velocity (views/jam)**, "
-        "durasi ideal, dan opsi cek *Most Replayed heatmap*."
+        "Cari video/VOD YouTube & Twitch yang sedang naik cepat berdasarkan "
+        "**Viral Velocity (views/jam)**, durasi ideal, dan opsi cek *Most Replayed heatmap*."
     )
 
     preset_keys = [*DISCOVERY_PRESETS.keys(), "custom"]
-    selected_preset = st.selectbox(
-        "Pilih Preset Niche / Streamer",
-        options=preset_keys,
-        format_func=lambda k: (
-            DISCOVERY_PRESETS[k].label
-            if k in DISCOVERY_PRESETS
-            else "Custom — Ketik Kata Kunci atau URL Channel YouTube"
-        ),
-    )
+    top_p1, top_p2 = st.columns([3, 2])
+    with top_p1:
+        selected_preset = st.selectbox(
+            "Pilih Preset Niche / Streamer",
+            options=preset_keys,
+            format_func=lambda k: (
+                DISCOVERY_PRESETS[k].label
+                if k in DISCOVERY_PRESETS
+                else "Custom — Ketik Kata Kunci, Username Twitch, atau URL Channel"
+            ),
+        )
+    with top_p2:
+        default_plat: DiscoveryPlatform = (
+            DISCOVERY_PRESETS[selected_preset].default_platform
+            if selected_preset in DISCOVERY_PRESETS
+            else "both"
+        )
+        plat_options: list[DiscoveryPlatform] = ["both", "youtube", "twitch"]
+        plat_labels: dict[DiscoveryPlatform, str] = {
+            "both": "🔴🟣 YouTube + Twitch",
+            "youtube": "🔴 YouTube Saja",
+            "twitch": "🟣 Twitch Saja",
+        }
+        selected_platform: DiscoveryPlatform = st.selectbox(
+            "Platform Sumber",
+            options=plat_options,
+            index=plat_options.index(default_plat),
+            format_func=lambda p: plat_labels[p],
+            key=f"discovery_platform_{selected_preset}",
+        )
 
     custom_input = ""
     if selected_preset == "custom":
         custom_input = st.text_input(
-            "Kata kunci pencarian atau URL Channel (pisahkan koma jika lebih dari satu)",
-            placeholder="Contoh: IShowSpeed stream, https://www.youtube.com/@IShowSpeed/streams",
+            "Kata kunci, username Twitch, atau URL Channel (pisahkan koma jika lebih dari satu)",
+            placeholder="Contoh: caseoh, kaicenat, Windah Basudara, atau https://www.twitch.tv/xqc",
         )
+        if selected_platform in {"twitch", "both"}:
+            st.caption(
+                "Tip Twitch (tanpa API key): ketik **nama/username streamer** "
+                "(mis. `caseoh`, `kaicenat`, `xqc`, `jynxzi`) atau tempel **URL channel Twitch** "
+                "untuk memunculkan VOD arsip Twitch."
+            )
     else:
         preset = DISCOVERY_PRESETS[selected_preset]
-        st.caption(f"Query aktif: `{'`, `'.join(preset.queries)}`")
+        info_parts: list[str] = []
+        if preset.queries and selected_platform in {"youtube", "both"}:
+            info_parts.append(f"YouTube: `{'`, `'.join(preset.queries)}`")
+        if preset.twitch_channels and selected_platform in {"twitch", "both"}:
+            info_parts.append(
+                f"Twitch: `{'`, `'.join('@' + c for c in preset.twitch_channels)}`"
+            )
+        if info_parts:
+            st.caption(" · ".join(info_parts))
+        elif selected_platform == "twitch":
+            st.info(
+                "Preset ini belum punya daftar channel Twitch bawaan—pilih preset "
+                "**🟣 Twitch Streamer Viral** atau mode **Custom** untuk mengetik username Twitch."
+            )
 
     opt_col1, opt_col2, opt_col3 = st.columns([1, 1, 1])
     with opt_col1:
@@ -684,8 +903,9 @@ def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
         max_results = st.slider("Jumlah rekomendasi", min_value=3, max_value=15, value=8)
     with opt_col3:
         probe_heatmap = st.checkbox(
-            "Cek Heatmap Top 3 (lebih detail)",
+            "Cek Heatmap Top 3 (YouTube)",
             value=False,
+            disabled=selected_platform == "twitch",
         )
 
     can_search = selected_preset != "custom" or bool(custom_input.strip())
@@ -695,14 +915,23 @@ def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
             if selected_preset == "custom"
             else list(DISCOVERY_PRESETS[selected_preset].queries)
         )
+        preset_twitch = (
+            list(DISCOVERY_PRESETS[selected_preset].twitch_channels)
+            if selected_preset in DISCOVERY_PRESETS
+            else []
+        )
         with st.status("Memindai kandidat video viral...", expanded=True) as search_box:
             try:
                 found = discover_viral_videos(
                     targets,
+                    platform=selected_platform,
+                    twitch_channels=preset_twitch,
                     per_query_limit=6,
                     max_results=int(max_results),
                     min_duration_seconds=int(min_minutes) * 60,
-                    probe_heatmap_top_k=3 if probe_heatmap else 0,
+                    probe_heatmap_top_k=(
+                        3 if (probe_heatmap and selected_platform != "twitch") else 0
+                    ),
                     cookies_file=settings.resolve_cookies_file(),
                     progress_callback=lambda msg: st.write(f"• {msg}"),
                 )
@@ -727,8 +956,16 @@ def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
         for idx, vid in enumerate(discovered):
             with cols[idx % 2]:
                 with st.container(border=True):
-                    if vid.thumbnail_url:
-                        st.image(vid.thumbnail_url, width="stretch")
+                    if vid.thumbnail_url and vid.thumbnail_url.startswith(("http://", "https://")):
+                        try:
+                            st.image(vid.thumbnail_url, width="stretch")
+                        except Exception:
+                            pass
+                    plat_badge = (
+                        "🟣 Twitch"
+                        if vid.platform == "twitch"
+                        else ("🔴 YouTube" if vid.platform == "youtube" else "🎬 Video")
+                    )
                     st.markdown(f"**{idx + 1}. {vid.title}**")
                     dur_label = (
                         format_timestamp(vid.duration_seconds) if vid.duration_seconds else "-"
@@ -744,7 +981,7 @@ def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
                         else ""
                     )
                     st.caption(
-                        f"{vid.channel} · Durasi `{dur_label}` · "
+                        f"{plat_badge} · {vid.channel} · Durasi `{dur_label}` · "
                         f"Views `{_format_views(vid.view_count)}`"
                         f"{vph_str} · **Viral Score `{vid.viral_score}/100`**{hm_badge}"
                     )
@@ -758,13 +995,275 @@ def _render_viral_discovery_tab(api_ready: bool, settings: Settings) -> None:
                         _queue_discovery(vid.url, "youtube", vid.title[:50])
 
 
-def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
-    """Render the 4-tab Studio configuration panel and return a typed `RenderOptions`."""
+def _render_manual_clip_tab(settings: Settings, lang: UILanguage) -> None:
+    """Render Stage 1 tab for clipping exact known timestamps from Twitch/YouTube/Local VODs."""
+    st.caption(
+        "Sudah tahu timestamp momen terbaik di replay livestream **Twitch / YouTube / Kick** "
+        "(atau file lokal)? Masukkan rentang waktunya langsung di sini — **tanpa unduh VOD penuh** "
+        "dan **tanpa analisis AI seluruh video**!"
+        if lang == "id"
+        else "Already know the exact timestamps from a **Twitch / YouTube / Kick** VOD (or local "
+        "file)? Enter them here to jump straight to Studio rendering without full-VOD analysis!"
+    )
+
+    src_mode = st.radio(
+        "Sumber Replay / Video",
+        options=["url", "local"],
+        format_func=lambda m: (
+            "🔗 URL Replay (YouTube / Twitch / Kick / Google Drive)"
+            if m == "url"
+            else "📁 File Video Lokal"
+        ),
+        horizontal=True,
+        key="manual_source_mode",
+    )
+
+    manual_url = ""
+    manual_upload = None
+    if src_mode == "url":
+        manual_url = st.text_input(
+            "URL Replay Livestream / Video",
+            placeholder="https://www.twitch.tv/videos/... atau https://www.youtube.com/watch?v=...",
+            key="manual_source_url",
+        )
+        if manual_url.strip() and is_google_drive_url(manual_url):
+            st.info("Link **Google Drive** terdeteksi otomatis! Pastikan file dibagikan publik.")
+    else:
+        manual_upload = st.file_uploader(
+            "Upload file video lokal",
+            type=["mp4", "mov", "mkv", "webm"],
+            key="manual_local_upload",
+        )
+
+    input_mode = st.radio(
+        "Cara Memasukkan Timestamp",
+        options=["form", "paste"],
+        format_func=lambda m: (
+            "📝 Form Baris (Mudah — ketik Mulai, Selesai, Judul)"
+            if m == "form"
+            else "📋 Quick Paste (Tempel Banyak Timestamp Sekaligus)"
+        ),
+        horizontal=True,
+        key="manual_input_mode",
+    )
+
+    parsed_specs: list[ManualClipSpec] = []
+    parse_errors: list[str] = []
+
+    if input_mode == "form":
+        if "manual_row_count" not in st.session_state:
+            st.session_state["manual_row_count"] = 1
+
+        row_count = int(st.session_state["manual_row_count"])
+        st.caption(
+            "Format waktu fleksibel: `HH:MM:SS` (`01:23:10`), `MM:SS` (`15:30`), "
+            "`1h23m10s`, atau detik (`95`). **Kosongkan kolom Judul** agar dibuatkan otomatis."
+        )
+
+        for r_idx in range(row_count):
+            c_start, c_end, c_title, c_dur = st.columns([1.2, 1.2, 2.4, 0.9])
+            with c_start:
+                raw_start = st.text_input(
+                    f"Mulai #{r_idx + 1}",
+                    placeholder="01:23:10",
+                    key=f"manual_form_start_{r_idx}",
+                )
+            with c_end:
+                raw_end = st.text_input(
+                    f"Selesai #{r_idx + 1}",
+                    placeholder="01:23:55",
+                    key=f"manual_form_end_{r_idx}",
+                )
+            with c_title:
+                raw_title = st.text_input(
+                    f"Judul #{r_idx + 1} (opsional)",
+                    placeholder="Kosongkan -> otomatis dibuatkan dari klip",
+                    key=f"manual_form_title_{r_idx}",
+                )
+            with c_dur:
+                st.write("")
+                st.write("")
+                if raw_start.strip() or raw_end.strip():
+                    try:
+                        s_val = parse_timestamp_to_seconds(raw_start)
+                        e_val = parse_timestamp_to_seconds(raw_end)
+                        if e_val <= s_val:
+                            parse_errors.append(
+                                f"Baris #{r_idx + 1}: waktu selesai harus > waktu mulai."
+                            )
+                            st.caption("⚠️ Selesai ≤ Mulai")
+                        else:
+                            parsed_specs.append(
+                                ManualClipSpec(
+                                    start_seconds=s_val,
+                                    end_seconds=e_val,
+                                    title=raw_title.strip(),
+                                )
+                            )
+                            st.caption(f"✅ `{e_val - s_val:.1f} dtk`")
+                    except ValueError as exc:
+                        parse_errors.append(f"Baris #{r_idx + 1}: {exc}")
+                        st.caption("⚠️ Cek format")
+                else:
+                    st.caption("—")
+
+        btn_add_col, btn_rem_col, _sp = st.columns([1.3, 1.3, 3.4])
+        with btn_add_col:
+            if st.button("➕ Tambah Baris Klip", key="btn_manual_add_row", width="stretch"):
+                st.session_state["manual_row_count"] = min(20, row_count + 1)
+                st.rerun()
+        with btn_rem_col:
+            if st.button(
+                "➖ Kurangi Baris",
+                key="btn_manual_rem_row",
+                disabled=row_count <= 1,
+                width="stretch",
+            ):
+                st.session_state["manual_row_count"] = max(1, row_count - 1)
+                st.rerun()
+    else:
+        raw_paste = st.text_area(
+            "Daftar Rentang Timestamp (1 klip per baris)",
+            height=135,
+            placeholder=(
+                "01:23:10 - 01:23:55\n"
+                "02:45:00 - 02:45:42 | Jumpscare paling parah\n"
+                "15:10 - 15:50 | Plot twist ending | Wait what just happened?!"
+            ),
+            help=(
+                "Format: `Mulai - Selesai` (judul kosong = otomatis), atau "
+                "`Mulai - Selesai | Judul Klip` (atau tambah `| Hook Banner`). "
+                "Mendukung `HH:MM:SS`, `MM:SS`, `1h2m3s`, maupun detik."
+            ),
+            key="manual_quick_paste_text",
+        )
+        if raw_paste.strip():
+            try:
+                parsed_specs = parse_manual_clip_lines(raw_paste)
+                blank_count = sum(1 for s in parsed_specs if not s.title.strip())
+                st.caption(
+                    f"✅ Terbaca **{len(parsed_specs)} klip**"
+                    + (
+                        f" ({blank_count} tanpa judul → akan dibuatkan otomatis)."
+                        if blank_count
+                        else "."
+                    )
+                )
+            except ValueError as exc:
+                parse_errors.append(str(exc))
+
+    for err in parse_errors:
+        st.warning(err)
+
+    with st.container(border=True):
+        auto_when_blank = st.checkbox(
+            "✨ Biarkan judul kosong → otomatis dibuatkan judul & hook dari potongan klip",
+            value=True,
+            help=(
+                "Jika kolom Judul dikosongkan, Auto Clipper akan mendengarkan potongan klip "
+                "(30–60 dtk itu saja, via Gemini Audio / Whisper lokal) untuk membuatkan "
+                "judul pendek & hook menarik yang siap tampil di Hook Banner."
+            ),
+            key="manual_auto_title_when_blank",
+        )
+        at_c1, at_c2 = st.columns([2, 1.5])
+        with at_c1:
+            auto_timing = st.radio(
+                "Waktu pembuatan judul otomatis",
+                options=["now", "on_render"],
+                format_func=lambda m: (
+                    "Langsung saat muat (bisa direview & diedit dulu sebelum Render)"
+                    if m == "now"
+                    else "Nanti saat klik Render (Tahap 1 instan ~2 dtk, 1x proses)"
+                ),
+                disabled=not auto_when_blank,
+                key="manual_auto_title_timing",
+            )
+        with at_c2:
+            auto_title_lang: CaptionLanguage = st.selectbox(
+                "Bahasa Judul Otomatis",
+                options=["auto", "en", "id"],
+                format_func=lambda code: CAPTION_LANG_LABELS[code],
+                disabled=not auto_when_blank,
+                key="manual_auto_title_lang",
+            )
+
+    has_source = bool(manual_url.strip()) if src_mode == "url" else (manual_upload is not None)
+    ready_to_load = has_source and bool(parsed_specs) and not parse_errors
+
+    if st.button(
+        f"✂️ Muat {len(parsed_specs) or ''} Klip Manual ke Studio".strip(),
+        type="primary",
+        disabled=not ready_to_load,
+        key="btn_load_manual_clips",
+    ):
+        if src_mode == "url":
+            cleaned_url = manual_url.strip()
+            src_kind = "gdrive" if is_google_drive_url(cleaned_url) else "youtube"
+            _queue_manual_job(
+                cleaned_url,
+                src_kind,
+                cleaned_url[:50],
+                parsed_specs,
+                auto_title_when_blank=auto_when_blank,
+                auto_title_now=(auto_when_blank and auto_timing == "now"),
+                title_language=auto_title_lang,
+            )
+        else:
+            assert manual_upload is not None
+            saved = save_uploaded_bytes(
+                manual_upload.name,
+                manual_upload.getvalue(),
+                settings.inputs_dir,
+                ffprobe_bin=settings.resolve_ffprobe_bin(),
+            )
+            _queue_manual_job(
+                str(saved.local_path),
+                "local",
+                saved.title[:50],
+                parsed_specs,
+                auto_title_when_blank=auto_when_blank,
+                auto_title_now=(auto_when_blank and auto_timing == "now"),
+                title_language=auto_title_lang,
+            )
+
+
+def _render_studio_panel(
+    settings: Settings,
+    lang: UILanguage,
+    *,
+    sample_candidate: ClipCandidate | None = None,
+) -> RenderOptions:
+    """Render the 5-tab Studio configuration panel and return a typed `RenderOptions`."""
+    if not st.session_state.get("audio_assets_ready"):
+        ensure_default_audio_assets(
+            settings.audio_dir,
+            ffmpeg_bin=settings.resolve_ffmpeg_bin(),
+        )
+        st.session_state["audio_assets_ready"] = True
+
+    defaults = load_studio_defaults(settings.studio_defaults_path)
+    bgm_catalog = list_available_bgm(settings.audio_dir, settings.uploads_dir)
+    sfx_catalog = list_available_sfx(settings.audio_dir, settings.uploads_dir)
+
     with st.expander(t("studio_expander", lang), expanded=True):
-        tab_layout, tab_typo, tab_brand, tab_batch = st.tabs(
+        active_pills: list[str] = []
+        if defaults.show_opening_hook:
+            active_pills.append("Hook Banner Besar")
+        if defaults.bgm_enabled and bgm_catalog:
+            active_pills.append(f"BGM Otomatis ({defaults.bgm_volume_pct}%)")
+        if defaults.hook_sfx_enabled and sfx_catalog:
+            active_pills.append("Hook SFX 0.0 dtk")
+        if defaults.watermark_enabled and defaults.watermark_text:
+            active_pills.append(f"Watermark `{defaults.watermark_text}`")
+        if active_pills:
+            st.caption("✨ **Default Otomatis Aktif:** " + " · ".join(active_pills))
+
+        tab_layout, tab_typo, tab_transform, tab_brand, tab_batch = st.tabs(
             [
                 t("studio_tab_layout", lang),
                 t("studio_tab_typo", lang),
+                t("studio_tab_transformative", lang),
                 t("studio_tab_brand", lang),
                 t("studio_tab_batch", lang),
             ]
@@ -776,11 +1275,11 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                 layout_mode: LayoutMode = st.selectbox(
                     "Layout & Rasio Output",
                     options=[
-                        "vertical_blur",
                         "vertical_crop",
+                        "vertical_blur",
                         "vertical_split",
-                        "square_blur",
                         "square_crop",
+                        "square_blur",
                         "original",
                     ],
                     format_func=lambda m: LAYOUT_LABELS[m],
@@ -831,6 +1330,21 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                     help="Memangkas tipis tepi awal/akhir klip tepat di jeda hening audio (~60ms) "
                     "agar tidak ada sisa suku kata terpotong.",
                 )
+                color_grade: ColorGradePreset = st.selectbox(
+                    "🎨 Color Grading Video",
+                    options=["none", "auto", "subtle", "neutral_punch", "warm_cinematic"],
+                    format_func=lambda g: COLOR_GRADE_LABELS[g],
+                    help="Auto Per-Clip mengukur kecerahan/kontras klip via FFmpeg signalstats "
+                    "lalu mengoreksi halus (±8%) tanpa merusak warna kulit.",
+                    key="studio_color_grade",
+                )
+                auto_hdr_tonemap = st.checkbox(
+                    "🌈 Auto HDR → SDR Tone Mapping (Anti-Washed)",
+                    value=True,
+                    help="Otomatis mendeteksi video HDR10/iPhone HLG (PQ/HLG) dan mengonversinya "
+                    "ke Rec.709 SDR agar warna tidak pudar/silau di sosmed.",
+                    key="studio_auto_hdr",
+                )
 
         with tab_typo:
             tc1, tc2, tc3 = st.columns(3)
@@ -839,6 +1353,26 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                     "Tema Subtitle Karaoke",
                     options=["hormozi", "mrbeast", "neon", "clean", "none"],
                     format_func=lambda c: CAPTION_LABELS[c],
+                )
+                subtitle_source: SubtitleSource = st.selectbox(
+                    "Sumber Timing Subtitle",
+                    options=["gemini_audio", "whisper", "captions"],
+                    index=0,
+                    format_func=lambda s_src: SUBTITLE_SOURCE_LABELS[s_src],
+                    disabled=caption_style == "none",
+                    help="Gemini Audio Multimodal langsung mendengar suara klip (paling akurat "
+                    "untuk campur bahasa Inggris/Mandarin/Indonesia + Bilingual). Whisper lokal "
+                    "0 token cocok untuk video 1 bahasa.",
+                )
+                subtitle_translation: SubtitleTranslationMode = st.selectbox(
+                    "Terjemahan Subtitle (Non-Inggris -> English)",
+                    options=["translate_en", "none", "bilingual_en"],
+                    index=0,
+                    format_func=lambda mode: SUBTITLE_TRANSLATION_LABELS[mode],
+                    disabled=caption_style == "none",
+                    help="Pilih '1 Baris English' untuk akun global (@imungclips) agar video "
+                    "campur bahasa tetap tampil 100% English besar & bersih. Pilih 'Bahasa Asli "
+                    "Saja' untuk akun Indonesia (@imungclipsid).",
                 )
                 cap_font = st.selectbox(
                     "Font Subtitle (Bundled Studio Fonts)",
@@ -887,11 +1421,42 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
             with tc3:
                 show_hook = st.checkbox(
                     "Tampilkan Opening Hook / Title Banner",
-                    value=True,
+                    value=defaults.show_opening_hook,
                 )
+                hook_style_opts: list[HookBannerStyle] = [
+                    "white_pill",
+                    "yellow_pill",
+                    "black_pill",
+                    "dark_box",
+                ]
+                hook_banner_style: HookBannerStyle = st.selectbox(
+                    "Gaya & Warna Hook Banner",
+                    options=hook_style_opts,
+                    index=(
+                        hook_style_opts.index(defaults.hook_banner_style)
+                        if defaults.hook_banner_style in hook_style_opts
+                        else 0
+                    ),
+                    format_func=lambda s: HOOK_BANNER_STYLE_LABELS[s],
+                    disabled=not show_hook,
+                    help="Pilih 'Putih Bulat · Teks Hitam' untuk tampilan stiker label putih "
+                    "bulat besar persis gaya Reels & TikTok. Di layout Split-Screen, banner "
+                    "otomatis ditempatkan tepat di garis tengah antara facecam & gameplay.",
+                )
+                hook_text_source: HookTextSource = st.selectbox(
+                    "Sumber Teks Hook Banner",
+                    options=["title", "hook_line"],
+                    index=0,
+                    format_func=lambda s: HOOK_TEXT_SOURCE_LABELS[s],
+                    disabled=not show_hook,
+                    help="Judul singkat (maks. 2 baris besar) jauh lebih mudah dibaca di Reels, "
+                    "TikTok & Shorts dibanding kutipan dialog panjang.",
+                )
+                hook_mode_opts: list[HookDurationMode] = ["timed", "entire"]
                 hook_mode: HookDurationMode = st.radio(
                     "Durasi Tampil Hook Banner",
-                    options=["timed", "entire"],
+                    options=hook_mode_opts,
+                    index=hook_mode_opts.index(defaults.hook_duration_mode),
                     format_func=lambda m: (
                         "Detik Awal Saja" if m == "timed" else "Sepanjang Klip"
                     ),
@@ -902,14 +1467,28 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                     "Durasi Hook Banner (detik)",
                     min_value=2.0,
                     max_value=10.0,
-                    value=4.5,
+                    value=float(defaults.opening_hook_seconds),
                     step=0.5,
                     disabled=(not show_hook) or (hook_mode == "entire"),
                 )
+                if defaults.title_font in STUDIO_FONTS:
+                    default_title_font_idx = list(STUDIO_FONTS).index(defaults.title_font)
+                elif hook_banner_style != "dark_box" and "Inter" in STUDIO_FONTS:
+                    default_title_font_idx = list(STUDIO_FONTS).index("Inter")
+                else:
+                    default_title_font_idx = 1
                 title_font = st.selectbox(
                     "Font Hook Banner",
                     options=list(STUDIO_FONTS),
-                    index=1,
+                    index=default_title_font_idx,
+                    disabled=not show_hook,
+                )
+                title_size_custom = st.slider(
+                    "Ukuran Font Hook Banner (px, 0 = otomatis 68px besar)",
+                    min_value=0,
+                    max_value=120,
+                    value=int(defaults.title_font_size),
+                    step=2,
                     disabled=not show_hook,
                 )
                 title_y_custom = st.slider(
@@ -926,11 +1505,235 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                 with ts_col:
                     title_suffix = st.text_input("Suffix Judul", value="", disabled=not show_hook)
 
+        with tab_transform:
+            transformative_mode = st.checkbox(
+                "✨ Aktifkan Mode Editorial Transformatif (IG Reels Meaningful Enhancement)",
+                value=False,
+                help=(
+                    "Mengubah klip mentah menjadi konten editorial transformatif sesuai standar "
+                    "orisinalitas Instagram: Voiceover 'Invisible Host', Cold-Open Teaser "
+                    "Non-Linear, Dynamic Punch-In Zoom, Auto Jump-Cut Jeda Hening, Auto Color "
+                    "Grade, Progress Bar, & Editorial Context Badge."
+                ),
+                key="studio_transformative_mode",
+                on_change=_on_transformative_toggle,
+            )
+
+            tr_c1, tr_c2 = st.columns(2)
+            with tr_c1:
+                st.markdown("**🎙️ Narasi / Voiceover Komentar (Invisible Host)**")
+                vo_source: VoiceoverSource = st.selectbox(
+                    "Sumber Voiceover Intro",
+                    options=["none", "ai_tts", "custom_file"],
+                    format_func=lambda s: VOICEOVER_SOURCE_LABELS[s],
+                    key="studio_vo_source",
+                )
+                editorial_intro_mode: EditorialIntroMode = st.radio(
+                    "Struktur Intro Editorial",
+                    options=["cold_open", "overlay_duck"],
+                    format_func=lambda m: EDITORIAL_INTRO_MODE_LABELS[m],
+                    disabled=vo_source == "none",
+                    key="studio_intro_mode",
+                )
+                vo_lang: CaptionLanguage = "auto"
+                vo_voice: TTSVoiceName = "Puck"
+                vo_custom_path: Path | None = None
+                if vo_source == "ai_tts":
+                    vl_col, vv_col = st.columns([1.2, 1.8])
+                    with vl_col:
+                        vo_lang = st.selectbox(
+                            "Bahasa Narator",
+                            options=["auto", "en", "id"],
+                            format_func=lambda code: CAPTION_LANG_LABELS[code],
+                            key="studio_vo_lang",
+                        )
+                    with vv_col:
+                        vo_voice = st.selectbox(
+                            "Suara Host (Gemini 3.8 TTS)",
+                            options=list(TTS_VOICE_CATALOG.keys()),
+                            format_func=lambda v: TTS_VOICE_CATALOG[v],
+                            key="studio_vo_voice",
+                        )
+                elif vo_source == "custom_file":
+                    vo_upload = st.file_uploader(
+                        "Upload Rekaman Voiceover Sendiri (mp3/wav/m4a)",
+                        type=["mp3", "wav", "m4a", "ogg"],
+                        key="studio_vo_upload",
+                    )
+                    if vo_upload is not None:
+                        vo_custom_path = _persist_uploaded_asset(
+                            vo_upload, settings.uploads_dir, "voiceover"
+                        )
+                        st.session_state["saved_vo_path"] = vo_custom_path
+                    elif st.session_state.get("saved_vo_path"):
+                        cand_vo = Path(st.session_state["saved_vo_path"])
+                        if cand_vo.is_file():
+                            vo_custom_path = cand_vo
+                            st.caption(f"Voiceover aktif: `{cand_vo.name}`")
+
+                vv1, vv2 = st.columns(2)
+                with vv1:
+                    vo_vol_pct = st.slider(
+                        "Volume Voiceover (%)",
+                        50,
+                        200,
+                        115,
+                        step=5,
+                        disabled=vo_source == "none",
+                        key="studio_vo_vol",
+                    )
+                with vv2:
+                    vo_duck_pct = st.slider(
+                        "Volume Audio Asli Saat Narasi (%)",
+                        0,
+                        50,
+                        16,
+                        step=2,
+                        disabled=vo_source == "none",
+                        help="Audio asli otomatis di-duck kecil (15-20%) saat narator berbicara.",
+                        key="studio_vo_duck",
+                    )
+
+            with tr_c2:
+                st.markdown("**⚡ Dynamic Visual Pacing & Grafis Editorial**")
+                enable_dyn_zoom = st.checkbox(
+                    "Dynamic Punch-In Zoom (Pacing Otomatis)",
+                    value=False,
+                    help=(
+                        "Memberi ritme zoom-in/zoom-out halus berkala agar visual dinamis "
+                        "seperti editor profesional dan mencegah tampilan statis."
+                    ),
+                    key="studio_dyn_zoom",
+                )
+                dz1, dz2 = st.columns(2)
+                with dz1:
+                    dyn_zoom_pct = st.slider(
+                        "Intensitas Zoom (%)",
+                        4,
+                        16,
+                        8,
+                        step=1,
+                        disabled=not enable_dyn_zoom,
+                        key="studio_dyn_zoom_pct",
+                    )
+                with dz2:
+                    dyn_zoom_int = st.slider(
+                        "Interval Pacing (detik)",
+                        2.5,
+                        8.0,
+                        4.0,
+                        step=0.5,
+                        disabled=not enable_dyn_zoom,
+                        key="studio_dyn_zoom_int",
+                    )
+
+                pb1, pb2 = st.columns([2, 1])
+                with pb1:
+                    show_progress_bar = st.checkbox(
+                        "Tampilkan Progress Bar Retensi (Garis Atas)",
+                        value=False,
+                        key="studio_progress_bar",
+                    )
+                with pb2:
+                    pbar_hex = st.color_picker(
+                        "Warna Bar",
+                        value="#F22914",
+                        disabled=not show_progress_bar,
+                        key="studio_pbar_color",
+                    )
+
+                show_editorial_badge = st.checkbox(
+                    "Tampilkan Editorial Context Badge (Pojok Kiri Atas)",
+                    value=False,
+                    key="studio_editorial_badge",
+                )
+                editorial_badge_override = st.text_input(
+                    "Teks Badge Khusus (kosongkan = otomatis dari naskah AI tiap klip)",
+                    value="",
+                    placeholder="Contoh: STREAM BREAKDOWN atau ANALISIS KLIP",
+                    disabled=not show_editorial_badge,
+                    key="studio_editorial_badge_text",
+                )
+
+                st.markdown("**✂️ Tight Jump-Cut Pacing (Potong Jeda Hening & Filler)**")
+                enable_dead_air_cut = st.checkbox(
+                    "Auto Potong Jeda Hening & Filler (Khusus Podcast / Talking-Head)",
+                    value=False,
+                    help=(
+                        "Memangkas jeda yang benar-benar hening secara akustik & filler "
+                        "('umm', 'uh', 'eee') dengan micro-fade 30ms. Momen aksi/ledakan "
+                        "gameplay tetap dipertahankan otomatis; biarkan nonaktif jika ingin "
+                        "durasi 100% persis sesuai trimmer."
+                    ),
+                    key="studio_dead_air_cut",
+                )
+                da1, da2 = st.columns(2)
+                with da1:
+                    dead_air_thresh = st.slider(
+                        "Batas Jeda Hening (dtk)",
+                        0.40,
+                        2.00,
+                        0.70,
+                        step=0.05,
+                        disabled=not enable_dead_air_cut,
+                        key="studio_dead_air_thresh",
+                    )
+                with da2:
+                    remove_fillers = st.checkbox(
+                        "Hapus Filler ('umm', 'uh', 'eee')",
+                        value=True,
+                        disabled=not enable_dead_air_cut,
+                        key="studio_remove_fillers",
+                    )
+
+            preview_audit_opts = RenderOptions(
+                layout=layout_mode,
+                enable_face_tracking=enable_face_track,
+                show_opening_hook=show_hook,
+                bgm_enabled=bool(
+                    st.session_state.get("studio_bgm_enabled", defaults.bgm_enabled)
+                    and bgm_catalog
+                ),
+                hook_sfx_enabled=bool(
+                    st.session_state.get("studio_sfx_enabled", defaults.hook_sfx_enabled)
+                    and sfx_catalog
+                ),
+                transformative_mode=transformative_mode,
+                editorial_intro_mode=editorial_intro_mode,
+                voiceover_source=vo_source,
+                voiceover_custom_path=vo_custom_path,
+                enable_dynamic_zoom=enable_dyn_zoom,
+                dynamic_zoom_scale=1.0 + (dyn_zoom_pct / 100.0),
+                show_progress_bar=show_progress_bar,
+                show_editorial_badge=show_editorial_badge,
+                enable_dead_air_cut=enable_dead_air_cut,
+            )
+            audit = evaluate_transformative_readiness(
+                preview_audit_opts, candidate=sample_candidate
+            )
+            with st.container(border=True):
+                st.markdown(
+                    f"**🛡️ Skor Kesiapan Transformatif IG: `{audit.score}/100` — {audit.grade}**"
+                )
+                st.progress(audit.score / 100.0)
+                if audit.passed:
+                    st.caption("✅ Aktif: " + " · ".join(audit.passed))
+                if audit.missing:
+                    st.caption("💡 Saran peningkatan: " + " | ".join(audit.missing[:2]))
+                st.caption(
+                    "ℹ️ Instagram mengevaluasi orisinalitas secara bergulir dalam jendela 30 hari "
+                    "(rolling 30-day window). Konsistensi konten transformatif/komentar membantu "
+                    "membangun dan memulihkan kelayakan rekomendasi."
+                )
+
         with tab_brand:
             bc1, bc2 = st.columns(2)
             with bc1:
                 st.markdown("**Watermark / Branding**")
-                wm_enabled = st.checkbox("Aktifkan Watermark", value=False)
+                wm_enabled = st.checkbox(
+                    "Aktifkan Watermark",
+                    value=defaults.watermark_enabled,
+                )
                 wm_type: WatermarkType = st.radio(
                     "Jenis Watermark",
                     options=["text", "image"],
@@ -943,6 +1746,7 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                 if wm_type == "text":
                     wm_text = st.text_input(
                         "Teks Watermark",
+                        value=defaults.watermark_text,
                         placeholder="@ChannelKamu",
                         disabled=not wm_enabled,
                     )
@@ -964,9 +1768,21 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                             wm_img_path = cand
                             st.caption(f"Logo aktif: `{cand.name}`")
 
+                wm_pos_opts: list[WatermarkPosition] = [
+                    "top_right",
+                    "top_left",
+                    "bottom_right",
+                    "bottom_left",
+                    "center",
+                ]
                 wm_pos: WatermarkPosition = st.selectbox(
                     "Posisi Watermark",
-                    options=["top_right", "top_left", "bottom_right", "bottom_left", "center"],
+                    options=wm_pos_opts,
+                    index=(
+                        wm_pos_opts.index(defaults.watermark_position)
+                        if defaults.watermark_position in wm_pos_opts
+                        else 0
+                    ),
                     format_func=lambda p: WATERMARK_POS_LABELS[p],
                     disabled=not wm_enabled,
                 )
@@ -984,54 +1800,200 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
                 st.markdown("**Audio Mixing (Voice · BGM · Hook SFX)**")
                 orig_vol_pct = st.slider("Volume Suara Asli (%)", 0, 200, 100, step=5)
 
-                bgm_enabled = st.checkbox("Tambah Background Music (BGM)", value=False)
+                bgm_enabled = st.checkbox(
+                    "🎵 Background Music (BGM) — Otomatis Aktif",
+                    value=defaults.bgm_enabled,
+                    key="studio_bgm_enabled",
+                    help="Otomatis menambahkan BGM bebas copyright dengan volume lembut agar "
+                    "audio klip lebih hidup & punya lapisan audio orisinal.",
+                )
                 bgm_path: Path | None = None
                 bgm_upload = st.file_uploader(
-                    "Upload File BGM (mp3/wav/m4a)",
+                    "Upload BGM Sendiri (opsional, otomatis disimpan)",
                     type=["mp3", "wav", "m4a", "ogg"],
                     disabled=not bgm_enabled,
                     key="studio_bgm_upload",
                 )
                 if bgm_upload is not None:
-                    bgm_path = _persist_uploaded_asset(bgm_upload, settings.uploads_dir, "bgm")
-                    st.session_state["saved_bgm_path"] = bgm_path
-                elif st.session_state.get("saved_bgm_path"):
-                    cand = Path(st.session_state["saved_bgm_path"])
-                    if cand.is_file():
-                        bgm_path = cand
-                        st.caption(f"BGM aktif: `{cand.name}`")
+                    uploaded_bgm = _persist_uploaded_asset(
+                        bgm_upload, settings.uploads_dir, "bgm"
+                    )
+                    if uploaded_bgm is not None:
+                        st.session_state["saved_bgm_path"] = uploaded_bgm
+                        bgm_catalog = list_available_bgm(
+                            settings.audio_dir, settings.uploads_dir
+                        )
+                        if defaults.bgm_filename != uploaded_bgm.name:
+                            defaults = defaults.model_copy(
+                                update={"bgm_filename": uploaded_bgm.name, "bgm_enabled": True}
+                            )
+                            save_studio_defaults(defaults, settings.studio_defaults_path)
+                            st.session_state["studio_bgm_select"] = uploaded_bgm
+
+                if bgm_catalog:
+                    bgm_paths = [p for p, _lbl in bgm_catalog]
+                    bgm_labels = {p: lbl for p, lbl in bgm_catalog}
+                    bgm_def_idx = next(
+                        (
+                            i
+                            for i, p in enumerate(bgm_paths)
+                            if p.name == defaults.bgm_filename
+                            or p.stem == Path(defaults.bgm_filename).stem
+                        ),
+                        0,
+                    )
+                    bgm_path = st.selectbox(
+                        "Pilih Trek BGM Aktif",
+                        options=bgm_paths,
+                        index=bgm_def_idx,
+                        format_func=lambda p: bgm_labels.get(p, p.name),
+                        disabled=not bgm_enabled,
+                        key="studio_bgm_select",
+                    )
+                    if bgm_enabled and bgm_path is not None and bgm_path.is_file():
+                        st.audio(str(bgm_path))
                 bg1, bg2 = st.columns(2)
                 with bg1:
                     bgm_vol_pct = st.slider(
-                        "Volume BGM (%)", 0, 100, 20, step=5, disabled=not bgm_enabled
+                        "Volume BGM (%)",
+                        0,
+                        100,
+                        int(defaults.bgm_volume_pct),
+                        step=2,
+                        disabled=not bgm_enabled,
                     )
                 with bg2:
                     bgm_offset = st.number_input(
                         "Mulai BGM di detik ke-",
                         min_value=0.0,
-                        value=0.0,
+                        value=float(defaults.bgm_start_offset),
                         step=1.0,
                         disabled=not bgm_enabled,
                     )
 
-                sfx_enabled = st.checkbox("Tambah Hook Sound Effect (SFX di 0.0 dtk)", value=False)
+                sfx_enabled = st.checkbox(
+                    "⚡ Hook Sound Effect (SFX di 0.0 dtk) — Otomatis Aktif",
+                    value=defaults.hook_sfx_enabled,
+                    key="studio_sfx_enabled",
+                    help="Memutar efek suara singkat di detik 0.0 untuk menarik perhatian "
+                    "penonton pada 1 detik pertama.",
+                )
                 sfx_path: Path | None = None
                 sfx_upload = st.file_uploader(
-                    "Upload Hook SFX (mp3/wav)",
+                    "Upload Hook SFX Sendiri (opsional, otomatis disimpan)",
                     type=["mp3", "wav", "m4a", "ogg"],
                     disabled=not sfx_enabled,
                     key="studio_sfx_upload",
                 )
                 if sfx_upload is not None:
-                    sfx_path = _persist_uploaded_asset(sfx_upload, settings.uploads_dir, "sfx")
-                    st.session_state["saved_sfx_path"] = sfx_path
-                elif st.session_state.get("saved_sfx_path"):
-                    cand = Path(st.session_state["saved_sfx_path"])
-                    if cand.is_file():
-                        sfx_path = cand
-                        st.caption(f"SFX aktif: `{cand.name}`")
+                    uploaded_sfx = _persist_uploaded_asset(
+                        sfx_upload, settings.uploads_dir, "sfx"
+                    )
+                    if uploaded_sfx is not None:
+                        st.session_state["saved_sfx_path"] = uploaded_sfx
+                        sfx_catalog = list_available_sfx(
+                            settings.audio_dir, settings.uploads_dir
+                        )
+                        if defaults.sfx_filename != uploaded_sfx.name:
+                            defaults = defaults.model_copy(
+                                update={"sfx_filename": uploaded_sfx.name, "hook_sfx_enabled": True}
+                            )
+                            save_studio_defaults(defaults, settings.studio_defaults_path)
+                            st.session_state["studio_sfx_select"] = uploaded_sfx
+
+                if sfx_catalog:
+                    sfx_paths = [p for p, _lbl in sfx_catalog]
+                    sfx_labels = {p: lbl for p, lbl in sfx_catalog}
+                    sfx_def_idx = next(
+                        (
+                            i
+                            for i, p in enumerate(sfx_paths)
+                            if p.name == defaults.sfx_filename
+                            or p.stem == Path(defaults.sfx_filename).stem
+                        ),
+                        0,
+                    )
+                    sfx_path = st.selectbox(
+                        "Pilih Hook SFX Aktif",
+                        options=sfx_paths,
+                        index=sfx_def_idx,
+                        format_func=lambda p: sfx_labels.get(p, p.name),
+                        disabled=not sfx_enabled,
+                        key="studio_sfx_select",
+                    )
+                    if sfx_enabled and sfx_path is not None and sfx_path.is_file():
+                        st.audio(str(sfx_path))
                 sfx_vol_pct = st.slider(
-                    "Volume Hook SFX (%)", 0, 100, 80, step=5, disabled=not sfx_enabled
+                    "Volume Hook SFX (%)",
+                    0,
+                    100,
+                    int(defaults.hook_sfx_volume_pct),
+                    step=5,
+                    disabled=not sfx_enabled,
+                )
+
+                st.divider()
+                pref_c1, pref_c2 = st.columns([2, 1])
+                with pref_c1:
+                    if st.button(
+                        "💾 Simpan Pengaturan Ini Sebagai Default Permanen",
+                        key="btn_save_studio_defaults",
+                        width="stretch",
+                    ):
+                        new_defaults = StudioDefaults(
+                            show_opening_hook=show_hook,
+                            hook_banner_style=hook_banner_style,
+                            hook_duration_mode=hook_mode,
+                            opening_hook_seconds=float(hook_seconds),
+                            title_font=title_font,
+                            title_font_size=int(title_size_custom),
+                            bgm_enabled=bgm_enabled,
+                            bgm_filename=bgm_path.name if bgm_path else defaults.bgm_filename,
+                            bgm_volume_pct=int(bgm_vol_pct),
+                            bgm_start_offset=float(bgm_offset),
+                            hook_sfx_enabled=sfx_enabled,
+                            sfx_filename=sfx_path.name if sfx_path else defaults.sfx_filename,
+                            hook_sfx_volume_pct=int(sfx_vol_pct),
+                            watermark_enabled=wm_enabled,
+                            watermark_text=wm_text.strip(),
+                            watermark_position=wm_pos,
+                        )
+                        save_studio_defaults(new_defaults, settings.studio_defaults_path)
+                        st.success(
+                            "Tersimpan! Setiap kali Auto Clipper dibuka, pengaturan Hook, "
+                            "Watermark, BGM, dan SFX ini otomatis aktif."
+                        )
+                with pref_c2:
+                    if st.button(
+                        "↩️ Reset Default",
+                        key="btn_reset_studio_defaults",
+                        width="stretch",
+                    ):
+                        save_studio_defaults(StudioDefaults(), settings.studio_defaults_path)
+                        for k in (
+                            "studio_bgm_enabled",
+                            "studio_bgm_select",
+                            "studio_sfx_enabled",
+                            "studio_sfx_select",
+                        ):
+                            st.session_state.pop(k, None)
+                        st.rerun()
+
+                st.divider()
+                st.markdown("**🎚️ Mastering & Audio Craft**")
+                enable_audio_edge_fades = st.checkbox(
+                    "🔇 30ms Audio Micro-Fades (Anti-Klik / Anti-Pop)",
+                    value=True,
+                    help="Menambahkan fade-in & fade-out 30ms di setiap tepi klip/jump-cut agar "
+                    "tidak ada bunyi klik/pop kasar.",
+                    key="studio_audio_fades",
+                )
+                two_pass_loudnorm = st.checkbox(
+                    "🔊 Mastering 2-Pass Linear Loudnorm (-14 LUFS QC)",
+                    value=False,
+                    help="Mengukur loudness dulu lalu menormalisasi secara linear ke -14 LUFS / "
+                    "-1.0 dBTP (tanpa re-encode video) agar volume konsisten tanpa pumping.",
+                    key="studio_two_pass_ln",
                 )
 
         with tab_batch:
@@ -1054,6 +2016,12 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
             with bt2:
                 fn_prefix = st.text_input("Prefix Nama File Output", placeholder="Opsional")
                 fn_suffix = st.text_input("Suffix Nama File Output", placeholder="Opsional")
+                allow_full_fallback = st.checkbox(
+                    "Izinkan fallback unduh video penuh untuk VOD > 20 menit",
+                    value=False,
+                    help="Biarkan nonaktif agar sistem tidak pernah diam-diam mengunduh video "
+                    "panjang ber-GB jika unduh parsial terkena HTTP 403.",
+                )
 
     return RenderOptions(
         layout=layout_mode,
@@ -1061,15 +2029,20 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
         enable_face_tracking=enable_face_track,
         crop_x_percent=crop_x_pct,
         caption_style=caption_style,
+        subtitle_source=subtitle_source,
+        subtitle_translation=subtitle_translation,
         caption_font=cap_font,
         caption_font_size=int(cap_size_custom) if cap_size_custom > 0 else None,
         text_case=text_case,
         subtitle_y_percent=float(sub_y_custom) if sub_y_custom > 0 else None,
         subtitle_offset_seconds=float(sub_offset),
         show_opening_hook=show_hook,
+        hook_banner_style=hook_banner_style,
+        hook_text_source=hook_text_source,
         hook_duration_mode=hook_mode,
         opening_hook_seconds=float(hook_seconds),
         title_font=title_font,
+        title_font_size=int(title_size_custom) if title_size_custom > 0 else None,
         title_y_percent=float(title_y_custom) if title_y_custom > 0 else None,
         title_prefix=title_prefix,
         title_suffix=title_suffix,
@@ -1090,11 +2063,34 @@ def _render_studio_panel(settings: Settings, lang: UILanguage) -> RenderOptions:
         hook_sfx_path=sfx_path,
         hook_sfx_volume=sfx_vol_pct / 100.0,
         enable_audio_pause_snap=enable_pause_snap,
+        transformative_mode=transformative_mode,
+        editorial_intro_mode=editorial_intro_mode,
+        voiceover_source=vo_source,
+        voiceover_language=vo_lang,
+        voiceover_voice=vo_voice,
+        voiceover_custom_path=vo_custom_path,
+        voiceover_volume=vo_vol_pct / 100.0,
+        voiceover_duck_volume=vo_duck_pct / 100.0,
+        enable_dynamic_zoom=enable_dyn_zoom,
+        dynamic_zoom_scale=1.0 + (dyn_zoom_pct / 100.0),
+        dynamic_zoom_interval=float(dyn_zoom_int),
+        show_progress_bar=show_progress_bar,
+        progress_bar_color=pbar_hex.replace("#", "0x"),
+        show_editorial_badge=show_editorial_badge,
+        editorial_badge_text=editorial_badge_override.strip(),
+        color_grade=color_grade,
+        auto_hdr_tonemap=auto_hdr_tonemap,
+        enable_dead_air_cut=enable_dead_air_cut,
+        dead_air_threshold_seconds=float(dead_air_thresh),
+        remove_filler_words=remove_fillers,
+        enable_audio_edge_fades=enable_audio_edge_fades,
+        two_pass_loudnorm=two_pass_loudnorm,
         file_name_prefix=fn_prefix,
         file_name_suffix=fn_suffix,
         hardware_encoder=hw_encoder,
         render_mode=render_mode,
         compilation_title=compilation_title,
+        allow_full_video_fallback=allow_full_fallback,
     )
 
 
@@ -1115,7 +2111,10 @@ def _render_manifest_review(
         if manifest.source.duration_seconds
         else "-"
     )
-    mode_text = "Audio-First" if manifest.source.is_audio_only else "Full Video"
+    if manifest.source.transcript_source == "manual" and manifest.source.is_audio_only:
+        mode_text = "Manual · Parsial HD"
+    else:
+        mode_text = "Audio-First" if manifest.source.is_audio_only else "Full Video"
     meta_cols[1].metric("Durasi & Mode", f"{dur_text} ({mode_text})")
     meta_cols[2].metric(
         "Transkrip & Mix",
@@ -1126,14 +2125,149 @@ def _render_manifest_review(
         f"{len(manifest.source.heatmap)} hm · {len(manifest.source.excitement_peaks)} audio",
     )
 
+    # Quick inline adder to append extra manual timestamp clips to the active manifest
+    with st.expander("➕ Tambah Klip Manual (Timestamp) ke Video Ini", expanded=False):
+        add_c1, add_c2, add_c3 = st.columns([1.2, 1.2, 2.4])
+        with add_c1:
+            add_start_raw = st.text_input(
+                "Mulai",
+                placeholder="01:23:10",
+                key="stage2_add_manual_start",
+            )
+        with add_c2:
+            add_end_raw = st.text_input(
+                "Selesai",
+                placeholder="01:23:55",
+                key="stage2_add_manual_end",
+            )
+        with add_c3:
+            add_title_raw = st.text_input(
+                "Judul Klip (kosongkan = otomatis)",
+                placeholder="Kosongkan -> dibuatkan otomatis dari potongan klip",
+                key="stage2_add_manual_title",
+            )
+        add_opt1, add_opt2, add_opt3 = st.columns([2, 1.5, 1.5])
+        with add_opt1:
+            add_auto_now = st.checkbox(
+                "Langsung buatkan judul otomatis sekarang (jika judul kosong)",
+                value=True,
+                key="stage2_add_manual_auto_now",
+            )
+        with add_opt2:
+            add_lang: CaptionLanguage = st.selectbox(
+                "Bahasa Judul",
+                options=["auto", "en", "id"],
+                format_func=lambda code: CAPTION_LANG_LABELS[code],
+                key="stage2_add_manual_lang",
+            )
+        with add_opt3:
+            st.write("")
+            if st.button(
+                "➕ Tambahkan Klip",
+                type="secondary",
+                disabled=not (add_start_raw.strip() and add_end_raw.strip()),
+                width="stretch",
+                key="btn_stage2_append_manual",
+            ):
+                try:
+                    s_val = parse_timestamp_to_seconds(add_start_raw)
+                    e_val = parse_timestamp_to_seconds(add_end_raw)
+                    spec = ManualClipSpec(
+                        start_seconds=s_val,
+                        end_seconds=e_val,
+                        title=add_title_raw.strip(),
+                    )
+                    with st.status("Menambahkan klip manual...", expanded=True) as add_box:
+                        new_manifest = append_manual_clips_to_manifest(
+                            manifest,
+                            [spec],
+                            settings,
+                            manifest_path=manifest_path,
+                            auto_title_when_blank=True,
+                            auto_title_now=add_auto_now and not spec.title,
+                            title_language=add_lang,
+                            progress_callback=lambda msg: st.write(f"• {msg}"),
+                        )
+                        st.session_state["active_manifest"] = new_manifest
+                        st.session_state["manifest_ui_ver"] = (
+                            int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                        )
+                        add_box.update(
+                            label="Klip manual ditambahkan!",
+                            state="complete",
+                            expanded=False,
+                        )
+                    st.rerun()
+                except Exception as exc:
+                    st.error(str(exc))
+
     if not manifest.candidates:
         st.warning(
             "Tidak ada kandidat klip yang lolos filter durasi/skor. "
-            "Coba perlebar rentang durasi di sidebar lalu analisis ulang."
+            "Coba perlebar rentang durasi di sidebar atau tambahkan klip manual di atas."
         )
         return
 
     _render_heatmap_timeline(manifest, lang)
+
+    # One-click auto-title bar when any manual clip still has `needs_auto_title=True`
+    pending_auto_indices = [
+        i for i, c in enumerate(manifest.candidates) if c.needs_auto_title
+    ]
+    if pending_auto_indices:
+        with st.container(border=True):
+            at_l, at_m, at_r = st.columns([2.5, 1.5, 1.8])
+            with at_l:
+                st.markdown(
+                    f"**✨ {len(pending_auto_indices)} Klip Menunggu Judul Otomatis**  \n"
+                    "Klik tombol di kanan untuk langsung membuatkan judul & hook dari audio "
+                    "potongan klip sebelum dirender, atau biarkan otomatis dibuat saat Render."
+                )
+            with at_m:
+                batch_title_lang: CaptionLanguage = st.selectbox(
+                    "Bahasa Judul",
+                    options=["auto", "en", "id"],
+                    format_func=lambda code: CAPTION_LANG_LABELS[code],
+                    key="stage2_batch_auto_title_lang",
+                )
+            with at_r:
+                st.write("")
+                if st.button(
+                    f"✨ Buat Judul Otomatis ({len(pending_auto_indices)} Klip)",
+                    type="primary",
+                    width="stretch",
+                    key="btn_stage2_populate_auto_titles",
+                ):
+                    with st.status(
+                        f"Membuat judul otomatis untuk {len(pending_auto_indices)} klip...",
+                        expanded=True,
+                    ) as at_box:
+                        try:
+                            enriched = populate_manual_clip_titles(
+                                manifest,
+                                settings,
+                                clip_indices=pending_auto_indices,
+                                manifest_path=manifest_path,
+                                language=batch_title_lang,
+                                progress_callback=lambda msg: st.write(f"• {msg}"),
+                            )
+                            st.session_state["active_manifest"] = enriched
+                            st.session_state["manifest_ui_ver"] = (
+                                int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                            )
+                            at_box.update(
+                                label="Judul & hook otomatis selesai dibuat!",
+                                state="complete",
+                                expanded=False,
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            at_box.update(
+                                label="Gagal membuat judul otomatis",
+                                state="error",
+                                expanded=True,
+                            )
+                            st.error(str(exc))
 
     # Ready-to-upload social caption generator panel
     api_ready = settings.is_llm_configured()
@@ -1153,6 +2287,16 @@ def _render_manifest_review(
                 placeholder="Contoh: @IShowSpeed atau Kai Cenat",
                 key="social_creator_credit",
             )
+        safe_caption_mode = st.checkbox(
+            "🛡️ Mode Aman Moderasi (hindari kata pemicu filter otomatis TikTok / YouTube / Reels)",
+            value=settings.safe_social_captions,
+            help=(
+                "Mencegah AI & filter pasca-proses memakai kata sensitif pemicu 0 views/moderasi "
+                "(mis. tank, unhinged, bomb, kill, senjata, bom, bunuh, kata kasar, dll.) pada "
+                "judul, caption, dan hashtag."
+            ),
+            key="social_safe_caption_mode",
+        )
         gen_selected_count = sum(1 for c in manifest.candidates if c.selected)
         missing_selected_count = sum(
             1 for c in manifest.candidates if c.selected and c.social_caption is None
@@ -1208,6 +2352,7 @@ def _render_manifest_review(
                         skip_existing=has_partial_captions and not overwrite_existing,
                         language=cap_lang,
                         creator_credit=creator_credit,
+                        safe_mode=safe_caption_mode,
                         progress_callback=lambda msg: st.write(
                             f"• `[+{time.perf_counter() - started:.1f}s]` {msg}"
                         ),
@@ -1261,17 +2406,100 @@ def _render_manifest_review(
                 key=f"dl_all_caps_{stem}",
             )
 
+    # Manifest-first Editorial Commentary Script Generator (for IG Transformative Mode)
+    with st.container(border=True):
+        ed_h1, ed_h2, ed_h3 = st.columns([2.4, 1.5, 1.8])
+        with ed_h1:
+            ready_ed = sum(
+                1
+                for c in manifest.candidates
+                if c.selected
+                and c.editorial_commentary is not None
+                and c.editorial_commentary.intro_script.strip()
+            )
+            st.markdown(
+                f"**🎙️ Naskah Komentar Editorial (AI Host · IG Transformatif)** "
+                f"`{ready_ed}/{gen_selected_count} siap`"
+            )
+            st.caption(
+                "Buat naskah komentar pembuka bergaya *Invisible Host* yang bisa direview & diedit "
+                "sebelum dirender dengan suara Gemini 3.8 TTS (Manifest-First)."
+            )
+        with ed_h2:
+            ed_lang: CaptionLanguage = st.selectbox(
+                "Bahasa Naskah Host",
+                options=["auto", "en", "id"],
+                format_func=lambda code: CAPTION_LANG_LABELS[code],
+                key="editorial_script_lang",
+            )
+        with ed_h3:
+            st.write("")
+            gen_ed_clicked = st.button(
+                f"🎙️ Buat Naskah Host ({gen_selected_count} Klip)",
+                type="secondary",
+                disabled=not api_ready or gen_selected_count == 0,
+                width="stretch",
+                key="btn_generate_editorial_scripts",
+            )
+        if gen_ed_clicked:
+            def _save_ed_partial(partial_m: ClipManifest) -> None:
+                if manifest_path is not None:
+                    save_manifest(partial_m, manifest_path)
+                st.session_state["active_manifest"] = partial_m
+
+            with st.status(
+                f"Menyusun naskah komentar editorial untuk {gen_selected_count} klip...",
+                expanded=True,
+            ) as ed_box:
+                try:
+                    enriched_ed = generate_editorial_commentary(
+                        manifest,
+                        settings,
+                        only_selected=True,
+                        skip_existing=False,
+                        language=ed_lang,
+                        safe_mode=safe_caption_mode,
+                        progress_callback=lambda msg: st.write(f"• {msg}"),
+                        on_batch_complete=_save_ed_partial,
+                    )
+                    if manifest_path is not None:
+                        save_manifest(enriched_ed, manifest_path)
+                    st.session_state["active_manifest"] = enriched_ed
+                    st.session_state["manifest_ui_ver"] = (
+                        int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                    )
+                    ed_box.update(
+                        label="Naskah komentar editorial siap direview di tiap kartu klip!",
+                        state="complete",
+                        expanded=False,
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    ed_box.update(
+                        label="Gagal membuat naskah komentar editorial",
+                        state="error",
+                        expanded=True,
+                    )
+                    st.error(str(exc))
+
     updated_candidates: list[ClipCandidate] = []
     has_invalid_range = False
     manifest_key_prefix = manifest_path.stem if manifest_path else "active"
+    ui_ver = int(st.session_state.get("manifest_ui_ver", 0))
     max_video_dur = float(manifest.source.duration_seconds or 0.0)
 
     for idx, clip in enumerate(manifest.candidates):
         with st.container(border=True):
             top_left, top_right = st.columns([3, 2])
             with top_left:
+                badges: list[str] = []
+                if clip.is_manual:
+                    badges.append("✂️ Manual")
+                if clip.needs_auto_title:
+                    badges.append("✨ Auto-Judul saat Render")
+                badge_suffix = f"  `{' · '.join(badges)}`" if badges else ""
                 selected = st.checkbox(
-                    f"#{idx + 1} — {clip.title}",
+                    f"#{idx + 1} — {clip.title}{badge_suffix}",
                     value=clip.selected,
                     key=f"{manifest_key_prefix}_sel_{idx}",
                 )
@@ -1292,27 +2520,158 @@ def _render_manifest_review(
                 st.caption(f'**Hook:** "{clip.hook_line}"')
             st.write(clip.reason)
 
-            # Bi-directionally synced Visual Trimmer Slider + Exact Numeric Inputs
-            slider_min = max(0.0, round(clip.start_seconds - 20.0, 1))
-            slider_max = round(clip.end_seconds + 20.0, 1)
-            if max_video_dur > 0:
-                slider_max = min(round(max_video_dur, 1), max(slider_max, clip.end_seconds))
-            if slider_max <= slider_min + 1.0:
-                slider_max = slider_min + max(10.0, clip.duration_seconds + 5.0)
+            # Inline Title, Hook, & Editorial Commentary Editor + Single-Clip Auto-Title button
+            edited_title = clip.title
+            edited_hook = clip.hook_line
+            edited_needs_auto = clip.needs_auto_title
+            edited_commentary = clip.editorial_commentary
+            has_ed_script = bool(
+                clip.editorial_commentary and clip.editorial_commentary.intro_script.strip()
+            )
+            if has_ed_script and clip.editorial_commentary is not None:
+                ed_badge_lbl = clip.editorial_commentary.context_badge or "BREAKDOWN"
+                st.caption(
+                    f"**🎙️ Komentar Host (`{ed_badge_lbl}`):** "
+                    f'"{clip.editorial_commentary.intro_script}"'
+                )
+            with st.expander(
+                f"✏️ Edit Judul, Hook, & Komentar Host Klip #{idx + 1}",
+                expanded=clip.is_manual or has_ed_script,
+            ):
+                ed_c1, ed_c2, ed_c3 = st.columns([2.2, 2.2, 1.4])
+                with ed_c1:
+                    raw_ed_title = st.text_input(
+                        "Judul Klip (untuk Hook Banner & nama file)",
+                        value="" if clip.needs_auto_title else clip.title,
+                        placeholder="Kosongkan agar dibuat otomatis dari potongan klip",
+                        key=f"{manifest_key_prefix}_v{ui_ver}_title_{idx}",
+                    )
+                with ed_c2:
+                    raw_ed_hook = st.text_input(
+                        "Hook Line (opsional)",
+                        value=clip.hook_line,
+                        placeholder="Kutipan pembuka / konteks singkat",
+                        key=f"{manifest_key_prefix}_v{ui_ver}_hook_{idx}",
+                    )
+                with ed_c3:
+                    st.write("")
+                    if st.button(
+                        "✨ Auto-Judul",
+                        key=f"{manifest_key_prefix}_autotitle_btn_{idx}",
+                        width="stretch",
+                        help="Dengarkan potongan klip ini dan buatkan judul & hook otomatis.",
+                    ):
+                        with st.status(
+                            f"Membuat judul otomatis untuk Klip #{idx + 1}...",
+                            expanded=True,
+                        ) as one_box:
+                            try:
+                                single_enriched = populate_manual_clip_titles(
+                                    manifest,
+                                    settings,
+                                    clip_indices=[idx],
+                                    manifest_path=manifest_path,
+                                    language=st.session_state.get(
+                                        "social_caption_lang", "auto"
+                                    ),
+                                    progress_callback=lambda msg: st.write(f"• {msg}"),
+                                )
+                                st.session_state["active_manifest"] = single_enriched
+                                st.session_state["manifest_ui_ver"] = ui_ver + 1
+                                one_box.update(
+                                    label=f"Judul Klip #{idx + 1} diperbarui!",
+                                    state="complete",
+                                    expanded=False,
+                                )
+                                st.rerun()
+                            except Exception as exc:
+                                one_box.update(
+                                    label="Gagal membuat judul otomatis",
+                                    state="error",
+                                    expanded=True,
+                                )
+                                st.error(str(exc))
 
-            trim_key = f"{manifest_key_prefix}_trim_{idx}"
-            start_key = f"{manifest_key_prefix}_start_{idx}"
-            end_key = f"{manifest_key_prefix}_end_{idx}"
+                if raw_ed_title.strip():
+                    edited_title = raw_ed_title.strip()
+                    edited_needs_auto = False
+                else:
+                    edited_title = (
+                        clip.title
+                        if clip.needs_auto_title
+                        else f"Klip Manual #{idx + 1} "
+                        f"({format_timestamp(clip.start_seconds)} - "
+                        f"{format_timestamp(clip.end_seconds)})"
+                    )
+                    edited_needs_auto = True
+                edited_hook = raw_ed_hook.strip()
+
+                ed_vo1, ed_vo2 = st.columns([3.0, 1.4])
+                with ed_vo1:
+                    raw_intro_vo = st.text_input(
+                        "🎙️ Naskah Voiceover Komentar Intro (opsional — untuk IG Transformatif)",
+                        value=(
+                            clip.editorial_commentary.intro_script
+                            if clip.editorial_commentary is not None
+                            else ""
+                        ),
+                        placeholder=(
+                            "Contoh: Watch closely how fast his reaction flips when he sees this..."
+                        ),
+                        key=f"{manifest_key_prefix}_v{ui_ver}_ed_intro_{idx}",
+                    )
+                with ed_vo2:
+                    raw_ed_badge = st.text_input(
+                        "🏷️ Badge Editorial",
+                        value=(
+                            clip.editorial_commentary.context_badge
+                            if clip.editorial_commentary is not None
+                            else ""
+                        ),
+                        placeholder="STREAM BREAKDOWN",
+                        key=f"{manifest_key_prefix}_v{ui_ver}_ed_badge_{idx}",
+                    )
+                if raw_intro_vo.strip() or raw_ed_badge.strip():
+                    base_ed = clip.editorial_commentary or EditorialCommentary()
+                    edited_commentary = base_ed.model_copy(
+                        update={
+                            "intro_script": raw_intro_vo.strip(),
+                            "context_badge": raw_ed_badge.strip().upper()[:24],
+                        }
+                    )
+                elif clip.editorial_commentary is not None:
+                    edited_commentary = None
+
+            # Bi-directionally synced Visual Trimmer Slider + Exact Numeric Inputs
+            trim_key = f"{manifest_key_prefix}_v{ui_ver}_trim_{idx}"
+            start_key = f"{manifest_key_prefix}_v{ui_ver}_start_{idx}"
+            end_key = f"{manifest_key_prefix}_v{ui_ver}_end_{idx}"
 
             if start_key not in st.session_state:
                 st.session_state[start_key] = float(clip.start_seconds)
             if end_key not in st.session_state:
                 st.session_state[end_key] = float(clip.end_seconds)
-            if trim_key not in st.session_state:
-                st.session_state[trim_key] = (
-                    max(float(slider_min), min(float(slider_max), float(clip.start_seconds))),
-                    max(float(slider_min), min(float(slider_max), float(clip.end_seconds))),
+
+            cur_s_num = float(st.session_state[start_key])
+            cur_e_num = float(st.session_state[end_key])
+            slider_min = max(0.0, round(min(clip.start_seconds, cur_s_num) - 20.0, 1))
+            slider_max = round(max(clip.end_seconds, cur_e_num) + 20.0, 1)
+            if max_video_dur > 0:
+                slider_max = min(
+                    round(max_video_dur, 1),
+                    max(slider_max, clip.end_seconds, cur_e_num),
                 )
+            if slider_max <= slider_min + 1.0:
+                slider_max = slider_min + max(10.0, clip.duration_seconds + 5.0)
+
+            expected_trim = (
+                max(float(slider_min), min(float(slider_max), cur_s_num)),
+                max(float(slider_min), min(float(slider_max), cur_e_num)),
+            )
+            if trim_key not in st.session_state or (
+                cur_e_num > cur_s_num and st.session_state[trim_key] != expected_trim
+            ):
+                st.session_state[trim_key] = expected_trim
 
             def _sync_from_slider(
                 tk: str = trim_key,
@@ -1370,7 +2729,17 @@ def _render_manifest_review(
                 if new_end <= new_start:
                     has_invalid_range = True
                     st.error("Waktu selesai harus lebih besar dari waktu mulai.")
-                    updated_candidates.append(clip.model_copy(update={"selected": selected}))
+                    updated_candidates.append(
+                        clip.model_copy(
+                            update={
+                                "selected": selected,
+                                "title": edited_title,
+                                "hook_line": edited_hook,
+                                "needs_auto_title": edited_needs_auto,
+                                "editorial_commentary": edited_commentary,
+                            }
+                        )
+                    )
                 else:
                     dur = new_end - new_start
                     st.markdown(
@@ -1381,6 +2750,10 @@ def _render_manifest_review(
                         clip.model_copy(
                             update={
                                 "selected": selected,
+                                "title": edited_title,
+                                "hook_line": edited_hook,
+                                "needs_auto_title": edited_needs_auto,
+                                "editorial_commentary": edited_commentary,
                                 "start_seconds": round(new_start, 3),
                                 "end_seconds": round(new_end, 3),
                             }
@@ -1393,7 +2766,10 @@ def _render_manifest_review(
                 expanded=(idx == 0),
             )
 
-    render_options = _render_studio_panel(settings, lang)
+    first_selected_cand = next((c for c in updated_candidates if c.selected), None)
+    render_options = _render_studio_panel(
+        settings, lang, sample_candidate=first_selected_cand
+    )
 
     updated_manifest = manifest.model_copy(update={"candidates": updated_candidates})
     selected_count = sum(1 for c in updated_manifest.candidates if c.selected)
@@ -1438,6 +2814,11 @@ def _render_manifest_review(
                         ),
                     )
                     st.session_state["render_result"] = result
+                    if result.manifest is not None:
+                        st.session_state["active_manifest"] = result.manifest
+                        st.session_state["manifest_ui_ver"] = (
+                            int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                        )
                     total_s = time.perf_counter() - started
                     fail_note = f", {len(result.failed_clips)} gagal" if result.failed_clips else ""
                     render_box.update(
@@ -1551,6 +2932,20 @@ def _render_outputs(
                     f"**{idx + 1}. {rendered.candidate.title}** "
                     f"(`{rendered.duration_seconds:.1f} dtk`)"
                 )
+                qc_badges: list[str] = []
+                if rendered.loudness_lufs is not None:
+                    tp_part = (
+                        f" · TP `{rendered.true_peak_dbtp:.1f} dBTP`"
+                        if rendered.true_peak_dbtp is not None
+                        else ""
+                    )
+                    qc_badges.append(f"🔊 `{rendered.loudness_lufs:.1f} LUFS`{tp_part}")
+                if rendered.dead_air_removed_seconds > 0.0:
+                    qc_badges.append(
+                        f"✂️ Hemat `{rendered.dead_air_removed_seconds:.2f} dtk` jeda hening"
+                    )
+                if qc_badges:
+                    st.caption(" | ".join(qc_badges))
                 if rendered.output_path.is_file():
                     st.video(str(rendered.output_path))
                     st.download_button(
@@ -1561,6 +2956,35 @@ def _render_outputs(
                         key=f"dl_{idx}_{rendered.output_path.name}",
                         width="stretch",
                     )
+                    qc_state_key = f"qc_filmstrip_{idx}_{rendered.output_path.stem}"
+                    if st.button(
+                        "🎞️ Inspeksi Filmstrip + Waveform (QC)",
+                        key=f"btn_qc_{idx}_{rendered.output_path.stem}",
+                        width="stretch",
+                    ):
+                        try:
+                            qc_png = settings.temp_dir / f"qc_{rendered.output_path.stem}.png"
+                            ffmpeg_exe = settings.resolve_ffmpeg_bin() or settings.ffmpeg_bin
+                            render_timeline_filmstrip(
+                                rendered.output_path,
+                                qc_png,
+                                ffmpeg_bin=ffmpeg_exe,
+                                ffprobe_bin=settings.resolve_ffprobe_bin(),
+                                fonts_dir=settings.resolve_fonts_dir(),
+                            )
+                            st.session_state[qc_state_key] = str(qc_png)
+                        except Exception as qc_exc:
+                            st.error(f"Gagal membuat filmstrip QC: {qc_exc}")
+                    saved_qc = st.session_state.get(qc_state_key)
+                    if saved_qc and Path(saved_qc).is_file():
+                        st.image(
+                            saved_qc,
+                            caption=(
+                                "Filmstrip Visual + Waveform RMS + "
+                                "Deteksi Jeda Hening (>=0.4 dtk)"
+                            ),
+                            width="stretch",
+                        )
                     _render_social_caption_box(
                         rendered.candidate,
                         key_prefix=f"out_{idx}_{rendered.output_path.stem}",
@@ -1590,6 +3014,10 @@ def main() -> None:
             force_retranscribe=force_retranscribe,
         )
 
+    pending_manual = st.session_state.pop("pending_manual", None)
+    if pending_manual is not None:
+        _run_manual_job(pending_manual, settings)
+
     if st.session_state.get("last_status_notice"):
         st.success(st.session_state["last_status_notice"])
     if st.session_state.get("last_status_error"):
@@ -1606,10 +3034,11 @@ def main() -> None:
 
     st.divider()
     st.subheader(t("stage1_header", lang))
-    tab_discover, tab_url, tab_local = st.tabs(
+    tab_discover, tab_url, tab_manual, tab_local = st.tabs(
         [
             t("tab_discover", lang),
             t("tab_url", lang),
+            t("tab_manual", lang),
             t("tab_local", lang),
         ]
     )
@@ -1641,6 +3070,9 @@ def main() -> None:
         ):
             src_kind = "gdrive" if detected_gdrive else "youtube"
             _queue_discovery(video_url.strip(), src_kind, video_url.strip()[:50])
+
+    with tab_manual:
+        _render_manual_clip_tab(settings, lang)
 
     with tab_local:
         uploaded_file = st.file_uploader(

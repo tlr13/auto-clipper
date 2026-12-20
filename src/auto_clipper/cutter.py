@@ -78,6 +78,7 @@ def build_ffmpeg_cut_command(
     extra_inputs: list[tuple[list[str], Path]] | None = None,
     map_video_label: str = "[vout]",
     map_audio_label: str | None = None,
+    output_duration_override: float | None = None,
 ) -> list[str]:
     """Build a fast, frame-accurate FFmpeg clip command with exact subtitle PTS alignment.
 
@@ -94,6 +95,11 @@ def build_ffmpeg_cut_command(
     )
 
     duration = end_seconds - start_seconds
+    output_duration = (
+        output_duration_override
+        if (output_duration_override is not None and output_duration_override > 0.0)
+        else duration
+    )
     fast_seek = max(0.0, start_seconds - max(0.0, effective_lead_in))
     fine_seek = start_seconds - fast_seek
     encoder_args = list(video_encoder_args) if video_encoder_args else list(CPU_X264.ffmpeg_args)
@@ -113,7 +119,7 @@ def build_ffmpeg_cut_command(
 
     if fine_seek > 0.0:
         cmd.extend(["-ss", f"{fine_seek:.3f}"])
-    cmd.extend(["-t", f"{duration:.3f}"])
+    cmd.extend(["-t", f"{output_duration:.3f}"])
 
     audio_mapped_from_complex = bool(
         filter_complex and map_audio_label and map_audio_label.startswith("[")
@@ -170,6 +176,7 @@ def cut_single_clip(
     extra_inputs: list[tuple[list[str], Path]] | None = None,
     map_video_label: str = "[vout]",
     map_audio_label: str | None = None,
+    output_duration_override: float | None = None,
     ffmpeg_exe: str | None = None,
     encoder_args: tuple[str, ...] | None = None,
     candidate_index: int | None = None,
@@ -206,6 +213,7 @@ def cut_single_clip(
         extra_inputs=extra_inputs,
         map_video_label=map_video_label,
         map_audio_label=map_audio_label,
+        output_duration_override=output_duration_override,
     )
 
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -218,10 +226,15 @@ def cut_single_clip(
     if not output_path.is_file():
         raise RuntimeError(f"FFmpeg completed but output clip is missing: {output_path}")
 
+    final_dur = (
+        output_duration_override
+        if (output_duration_override is not None and output_duration_override > 0.0)
+        else max(0.1, end_s - start_s)
+    )
     return RenderedClip(
         candidate=candidate,
         output_path=output_path,
-        duration_seconds=round(max(0.1, end_s - start_s), 3),
+        duration_seconds=round(final_dur, 3),
         candidate_index=candidate_index,
     )
 
