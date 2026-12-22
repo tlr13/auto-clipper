@@ -124,6 +124,7 @@ def build_editorial_commentary_prompt(
     clips: list[ClipCandidate],
     *,
     source_title: str,
+    creator_name: str = "",
     transcript: Transcript | None = None,
     language: CaptionLanguage = "auto",
     safe_mode: bool = True,
@@ -148,22 +149,28 @@ def build_editorial_commentary_prompt(
         f"Write original 'Invisible Host' editorial commentary intros for {len(clips)} "
         f"short-form clips from: \"{source_title}\".",
         lang_rules.get(language, lang_rules["auto"]),
-        (
-            "Transformative Commentary Rules:\n"
-            "- Return one entry per clip matching its exact `clip_index` (1..N).\n"
-            "- `intro_script`: 8 to 18 words (~2.5-4.5s spoken). Give viewers a compelling "
-            "editorial angle, context, or tension BEFORE the clip plays (e.g. 'Watch how fast "
-            "the mood flips when he realizes what is actually behind that door.' / 'Perhatikan "
-            "ekspresinya pas sadar ternyata hadiahnya bukan yang dia kira.').\n"
-            "- NEVER just transcribe or repeat the first spoken sentence of the clip!\n"
-            "- Write for natural spoken voiceover: NO emojis, NO hashtags, NO markdown, NO URLs.\n"
-            "- `outro_script`: short 6-12 word commentary takeaway or debate question.\n"
-            "- `context_badge`: 2-3 uppercase words (<= 22 chars, e.g. 'STREAM BREAKDOWN', "
-            "'MOMENT ANALYSIS', 'ANALISIS KLIP', 'CEK FAKTA').\n"
-            "- `delivery_style`: concise English vocal cue for TTS (e.g. 'curious and upbeat "
-            "short-form narrator, crisp pacing')."
-        ),
     ]
+    if creator_name.strip():
+        clean_creator = creator_name.strip()
+        header.append(
+            f'Streamer / Creator: "{clean_creator}". Naturally refer to the streamer by name '
+            "in the intro/outro when it flows well."
+        )
+    header.append(
+        "Transformative Commentary Rules:\n"
+        "- Return one entry per clip matching its exact `clip_index` (1..N).\n"
+        "- `intro_script`: 8 to 18 words (~2.5-4.5s spoken). Give viewers a compelling "
+        "editorial angle, context, or tension BEFORE the clip plays (e.g. 'Watch how fast "
+        "the mood flips when he realizes what is actually behind that door.' / 'Perhatikan "
+        "ekspresinya pas sadar ternyata hadiahnya bukan yang dia kira.').\n"
+        "- NEVER just transcribe or repeat the first spoken sentence of the clip!\n"
+        "- Write for natural spoken voiceover: NO emojis, NO hashtags, NO markdown, NO URLs.\n"
+        "- `outro_script`: short 6-12 word commentary takeaway or debate question.\n"
+        "- `context_badge`: 2-3 uppercase words (<= 22 chars, e.g. 'STREAM BREAKDOWN', "
+        "'MOMENT ANALYSIS', 'ANALISIS KLIP', 'CEK FAKTA').\n"
+        "- `delivery_style`: concise English vocal cue for TTS (e.g. 'curious and upbeat "
+        "short-form narrator, crisp pacing')."
+    )
     if safe_mode:
         header.append(PLATFORM_SAFE_PROMPT_RULES)
 
@@ -257,6 +264,7 @@ def generate_editorial_commentary(
         prompt = build_editorial_commentary_prompt(
             batch_clips,
             source_title=manifest.source.title,
+            creator_name=manifest.source.channel_name or "",
             transcript=transcript,
             language=language,
             safe_mode=use_safe,

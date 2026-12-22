@@ -167,6 +167,18 @@ def parse_heatmap(raw_heatmap: list[dict[str, Any]] | None) -> list[HeatmapPoint
     return parsed
 
 
+def _extract_channel_name(info: dict[str, Any]) -> str | None:
+    """Extract clean streamer/creator name from yt-dlp metadata."""
+    for key in ("channel", "uploader", "creator"):
+        val = info.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    uploader_id = info.get("uploader_id")
+    if isinstance(uploader_id, str) and uploader_id.strip():
+        return uploader_id.strip().lstrip("@") or None
+    return None
+
+
 def _find_cached_video(output_dir: Path, video_id: str) -> Path | None:
     """Return an existing downloaded full video file matching `video_id` if present."""
     for ext in ("mp4", "mkv", "webm", "mov"):
@@ -292,6 +304,7 @@ def fetch_video_metadata(
 
     video_id = str(info.get("id") or "remote_video")
     title = str(info.get("title") or video_id).strip()
+    channel_name = _extract_channel_name(info)
     duration = float(info["duration"]) if info.get("duration") is not None else None
     chapters = parse_chapters(info.get("chapters"))
     heatmap = parse_heatmap(info.get("heatmap"))
@@ -310,6 +323,7 @@ def fetch_video_metadata(
         original_input=cleaned_url,
         local_path=local_path,
         title=title,
+        channel_name=channel_name,
         video_id=video_id,
         duration_seconds=duration,
         is_audio_only=is_audio_only,
@@ -365,6 +379,7 @@ def ingest_youtube(
 
     video_id = str(info.get("id") or "youtube_video")
     title = str(info.get("title") or video_id).strip()
+    channel_name = _extract_channel_name(info)
     duration = float(info["duration"]) if info.get("duration") is not None else None
     chapters = parse_chapters(info.get("chapters"))
     heatmap = parse_heatmap(info.get("heatmap"))
@@ -465,6 +480,7 @@ def ingest_youtube(
         original_input=cleaned_url,
         local_path=local_path,
         title=title,
+        channel_name=channel_name,
         video_id=video_id,
         duration_seconds=duration,
         is_audio_only=is_audio_result,

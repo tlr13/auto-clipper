@@ -199,3 +199,43 @@ def test_ingest_youtube_audio_only_retries_on_403_and_falls_back_to_hls(
     assert src.is_audio_only is True
     assert not (out_dir / "vid403_audio.m4a.part").exists()
 
+
+def test_ingest_youtube_extracts_channel_name_and_uploader_id_fallback(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "inputs"
+    out_dir.mkdir()
+    (out_dir / "ch1.mp4").write_bytes(b"cached")
+    (out_dir / "ch2.mp4").write_bytes(b"cached")
+
+    payloads = {
+        "ch1": {"id": "ch1", "title": "GTA 6 Live", "channel": "Windah Basudara", "duration": 600},
+        "ch2": {"id": "ch2", "title": "Roblox AI", "uploader_id": "@xQcOW", "duration": 400},
+    }
+
+    class MetaYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            key = "ch1" if "ch1" in url else "ch2"
+            return payloads[key]
+
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=MetaYDL))
+
+    src1 = ingest_youtube("https://youtube.com/watch?v=ch1", out_dir)
+    assert src1.channel_name == "Windah Basudara"
+
+    src2 = ingest_youtube("https://youtube.com/watch?v=ch2", out_dir)
+    assert src2.channel_name == "xQcOW"
+

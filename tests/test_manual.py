@@ -426,3 +426,42 @@ def test_render_manifest_auto_titles_deferred_manual_clip_before_cutting(tmp_pat
     # Persisted manifest on disk also reflects the new title
     reloaded = ClipManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
     assert reloaded.candidates[0].title == "Clutch Gila Detik Terakhir"
+
+
+def test_auto_fill_clip_title_forwards_creator_name(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, gemini_api_key="test-key-123")
+    tr = Transcript(
+        language="id",
+        segments=[TranscriptSegment(start=10.0, end=20.0, text="Kita coba bintang enam!")],
+    )
+    cand = ClipCandidate(
+        title="Klip Manual #1 (00:10 - 00:30)",
+        start_seconds=10.0,
+        end_seconds=30.0,
+        reason="Manual",
+        hook_score=9,
+        is_manual=True,
+        needs_auto_title=True,
+    )
+
+    with patch(
+        "auto_clipper.manual.generate_clip_metadata_from_transcript",
+        return_value=ClipTitleMetadata(
+            title="Windah Nekat Uji Bintang Enam",
+            hook_line="Kita coba bintang enam!",
+            reason="Windah mencoba level buronan maksimal.",
+        ),
+    ) as tr_llm:
+        updated, _ = auto_fill_clip_title_from_media(
+            cand,
+            None,
+            0.0,
+            20.0,
+            cfg,
+            source_title="GTA 6 Gameplay",
+            creator_name="Windah Basudara",
+            existing_transcript=tr,
+        )
+
+    assert tr_llm.call_args.kwargs["creator_name"] == "Windah Basudara"
+    assert updated.title == "Windah Nekat Uji Bintang Enam"

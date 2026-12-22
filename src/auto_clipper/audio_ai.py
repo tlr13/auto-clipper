@@ -296,6 +296,7 @@ def generate_clip_metadata_from_audio(
     settings: Settings,
     *,
     source_title: str = "",
+    creator_name: str = "",
     language: CaptionLanguage = "auto",
     safe_mode: bool = True,
     include_transcript: bool = True,
@@ -342,6 +343,14 @@ def generate_clip_metadata_from_audio(
     source_hint = (
         f'Source stream/video title: "{source_title.strip()}"\n' if source_title.strip() else ""
     )
+    clean_creator = creator_name.strip()
+    creator_hint = f'Streamer / Creator: "{clean_creator}"\n' if clean_creator else ""
+    creator_title_rule = (
+        f"Naturally mention the streamer/creator name `{clean_creator}` in `title` "
+        f'(e.g. "{clean_creator} ..."), '
+        if clean_creator
+        else ""
+    )
     safety_block = f"\n{PLATFORM_SAFE_PROMPT_RULES}\n" if safe_mode else ""
 
     if include_transcript:
@@ -364,10 +373,11 @@ def generate_clip_metadata_from_audio(
         f"Listen to this {duration:.1f}-second livestream/video clip and generate a viral, "
         "click-worthy short-form title + opening hook for Reels/TikTok/YouTube Shorts.\n"
         f"{source_hint}"
+        f"{creator_hint}"
         "Rules:\n"
         f"1. {lang_rule}\n"
-        "2. `title`: punchy 3-8 words (max 60 chars) summarizing the highlight/reaction "
-        "(no hashtags, no quotes, readable as a bold Hook Banner).\n"
+        f"2. `title`: {creator_title_rule}punchy 3-8 words (max 60 chars) summarizing the "
+        "highlight/reaction (no hashtags, no quotes, readable as a bold Hook Banner).\n"
         "3. `hook_line`: catchy opening quote or intriguing reaction line (max 95 chars). "
         "`reason`: concise 1-sentence explanation of what happens in this clip.\n"
         f"{transcript_block}"
@@ -452,6 +462,7 @@ def generate_clip_metadata_from_transcript(
     settings: Settings,
     *,
     source_title: str = "",
+    creator_name: str = "",
     duration_seconds: float = 30.0,
     language: CaptionLanguage = "auto",
     safe_mode: bool = True,
@@ -469,16 +480,25 @@ def generate_clip_metadata_from_transcript(
     source_hint = (
         f'Source stream/video title: "{source_title.strip()}"\n' if source_title.strip() else ""
     )
+    clean_creator = creator_name.strip()
+    creator_hint = f'Streamer / Creator: "{clean_creator}"\n' if clean_creator else ""
+    creator_title_rule = (
+        f"Naturally mention the streamer/creator name `{clean_creator}` in `title`, "
+        if clean_creator
+        else ""
+    )
     safety_block = f"\n{PLATFORM_SAFE_PROMPT_RULES}\n" if safe_mode else ""
 
     prompt = (
         f"Create a catchy short-form title and opening hook for this {duration_seconds:.1f}-second "
         "clip based on its spoken transcript.\n"
         f"{source_hint}"
+        f"{creator_hint}"
         f"Spoken transcript:\n{cleaned_excerpt[:2400]}\n\n"
         "Rules:\n"
         f"1. {lang_rule}\n"
-        "2. `title`: punchy 3-8 words (max 60 chars), no hashtags, ideal for a bold Hook Banner.\n"
+        f"2. `title`: {creator_title_rule}punchy 3-8 words (max 60 chars), no hashtags, "
+        "ideal for a bold Hook Banner.\n"
         "3. `hook_line`: short punchy quote or curiosity line (max 95 chars).\n"
         "4. `reason`: concise 1-sentence summary of what happens in this clip.\n"
         f"{safety_block}"

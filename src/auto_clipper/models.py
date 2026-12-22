@@ -89,6 +89,7 @@ class VideoSource(BaseModel):
     original_input: str
     local_path: Path
     title: str
+    channel_name: str | None = None
     video_id: str | None = None
     duration_seconds: float | None = None
     is_audio_only: bool = False

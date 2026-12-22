@@ -339,3 +339,27 @@ def test_generate_social_captions_sanitizes_leaked_moderation_words(tmp_path: Pa
     assert raw_pack is not None
     assert "Tank" in raw_pack.youtube_title
     assert "#tank" in raw_pack.hashtags
+
+
+def test_build_social_caption_prompt_uses_creator_name_and_respects_override(
+    tmp_path: Path,
+) -> None:
+    manifest = _sample_manifest(tmp_path)
+
+    auto_prompt = build_social_caption_prompt(
+        [manifest.candidates[0]],
+        source_title=manifest.source.title,
+        creator_credit="",
+        creator_name="Windah Basudara",
+    )
+    assert "Streamer / Creator: Windah Basudara" in auto_prompt
+    assert 'hashtag derived from "Windah Basudara"' in auto_prompt
+
+    override_prompt = build_social_caption_prompt(
+        [manifest.candidates[0]],
+        source_title=manifest.source.title,
+        creator_credit="@WindahOfficial",
+        creator_name="Windah Basudara",
+    )
+    assert "Streamer / Creator: @WindahOfficial" in override_prompt
+    assert "Windah Basudara" not in override_prompt

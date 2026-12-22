@@ -413,6 +413,7 @@ def build_social_caption_prompt(
     transcript: Transcript | None = None,
     language: CaptionLanguage = "auto",
     creator_credit: str = "",
+    creator_name: str = "",
     safe_mode: bool = True,
 ) -> str:
     """Build a single batched prompt to generate ready-to-upload captions for all clips."""
@@ -422,9 +423,13 @@ def build_social_caption_prompt(
         "id": "Write all titles and captions in natural, engaging Bahasa Indonesia.",
     }
 
+    effective_creator = creator_credit.strip() or creator_name.strip()
     credit_line = (
-        f"Creator credit to include cleanly in descriptions/captions: {creator_credit.strip()}"
-        if creator_credit.strip()
+        f"Streamer / Creator: {effective_creator}. Naturally mention \"{effective_creator}\" in "
+        "`youtube_title`, `tiktok_caption`, and `reels_caption` (for searchability & viewer "
+        "recognition), include clean creator credit in descriptions, and include a clean creator "
+        f"hashtag derived from \"{effective_creator}\" in `hashtags`."
+        if effective_creator
         else "Include a polite short credit referencing the original creator/source title if clear."
     )
 
@@ -527,6 +532,7 @@ def generate_social_captions(
             transcript=transcript,
             language=language,
             creator_credit=creator_credit,
+            creator_name=manifest.source.channel_name or "",
             safe_mode=use_safe_mode,
         )
 

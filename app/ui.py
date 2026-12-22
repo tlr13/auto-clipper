@@ -2124,6 +2124,11 @@ def _render_manifest_review(
         "Sinyal Deteksi",
         f"{len(manifest.source.heatmap)} hm · {len(manifest.source.excitement_peaks)} audio",
     )
+    if manifest.source.channel_name:
+        st.caption(
+            f"🎙️ **Streamer / Channel Terdeteksi:** `{manifest.source.channel_name}` "
+            "(otomatis disertakan di Hook, Caption, & Komentar Host)"
+        )
 
     # Quick inline adder to append extra manual timestamp clips to the active manifest
     with st.expander("➕ Tambah Klip Manual (Timestamp) ke Video Ini", expanded=False):
@@ -2269,6 +2274,7 @@ def _render_manifest_review(
                             )
                             st.error(str(exc))
 
+    manifest_key_prefix = manifest_path.stem if manifest_path else "active"
     # Ready-to-upload social caption generator panel
     api_ready = settings.is_llm_configured()
     with st.container(border=True):
@@ -2284,8 +2290,9 @@ def _render_manifest_review(
         with cap_c2:
             creator_credit = st.text_input(
                 "Credit Kreator (opsional)",
+                value=manifest.source.channel_name or "",
                 placeholder="Contoh: @IShowSpeed atau Kai Cenat",
-                key="social_creator_credit",
+                key=f"social_creator_credit_{manifest_key_prefix}",
             )
         safe_caption_mode = st.checkbox(
             "🛡️ Mode Aman Moderasi (hindari kata pemicu filter otomatis TikTok / YouTube / Reels)",
@@ -2484,7 +2491,6 @@ def _render_manifest_review(
 
     updated_candidates: list[ClipCandidate] = []
     has_invalid_range = False
-    manifest_key_prefix = manifest_path.stem if manifest_path else "active"
     ui_ver = int(st.session_state.get("manifest_ui_ver", 0))
     max_video_dur = float(manifest.source.duration_seconds or 0.0)
 

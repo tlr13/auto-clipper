@@ -64,7 +64,7 @@ class LLMClipItem(BaseModel):
     title: str = Field(
         ...,
         description=(
-            "Ultra-punchy, mobile-banner-friendly clip title (3-7 words, <= 40 chars, no emojis) "
+            "Ultra-punchy, mobile-banner-friendly clip title (4-9 words, <= 52 chars, no emojis) "
             "in the video's language."
         ),
     )
@@ -207,6 +207,15 @@ def build_analysis_prompt(
 
     if video_source is not None:
         sections.append(f"Video title: {video_source.title}")
+        if video_source.channel_name and video_source.channel_name.strip():
+            creator = video_source.channel_name.strip()
+            sections.append(
+                f"Streamer / Creator: {creator}\n"
+                f"Creator naming rule: Naturally include the streamer/creator name '{creator}' "
+                "in `title` (and `hook_line` where natural) for instant viewer recognition "
+                "(e.g. 'xQc Spent $2,604...' or 'Windah Nekat...'), while keeping titles crisp "
+                "(4-9 words, <= 52 chars) and avoiding first-person pronouns."
+            )
 
         if video_source.chapters:
             chapter_lines = "\n".join(

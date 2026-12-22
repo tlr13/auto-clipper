@@ -104,11 +104,13 @@ def test_generate_editorial_commentary_sanitizes_and_skips_existing(tmp_path: Pa
     prompt = build_editorial_commentary_prompt(
         manifest.candidates,
         source_title=manifest.source.title,
+        creator_name="xQc",
         language="en",
         safe_mode=True,
     )
     assert "Invisible Host" in prompt
     assert "STRICT PLATFORM SAFETY" in prompt
+    assert 'Streamer / Creator: "xQc"' in prompt
 
     fake_json = _LLMEditorialBatchResponse(
         commentaries=[

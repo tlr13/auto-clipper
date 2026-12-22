@@ -232,3 +232,24 @@ def test_select_clips_sanitizes_moderation_trigger_words_in_title_and_hook() -> 
     assert "tank" not in candidates[0].hook_line.lower()
     assert "A Wild Guide" in candidates[0].title
     assert "giant vehicle" in candidates[0].hook_line.lower()
+
+
+def test_build_analysis_prompt_includes_streamer_channel_name(tmp_path: Path) -> None:
+    from auto_clipper.analyze import build_analysis_prompt
+    from auto_clipper.models import VideoSource
+
+    src = VideoSource(
+        source_type="youtube",
+        original_input="https://youtube.com/watch?v=demo",
+        local_path=tmp_path / "demo.m4a",
+        title="GTA 6 Gameplay",
+        channel_name="Windah Basudara",
+    )
+    tr = Transcript(
+        language="id",
+        segments=[TranscriptSegment(start=0.0, end=20.0, text="Kita coba bintang enam guys!")],
+    )
+    prompt = build_analysis_prompt(tr, video_source=src)
+    assert "Streamer / Creator: Windah Basudara" in prompt
+    assert "Windah Basudara" in prompt
+    assert "Creator naming rule:" in prompt
