@@ -131,12 +131,15 @@ class Settings:
     models_dir: Path = PROJECT_ROOT / "assets" / "models"
     audio_dir: Path = PROJECT_ROOT / "assets" / "audio"
     uploads_dir: Path = PROJECT_ROOT / "data" / "uploads"
+    profiles_dir: Path = PROJECT_ROOT / "data" / "profiles"
     cookies_path: Path = PROJECT_ROOT / "data" / "cookies.txt"
     studio_defaults_path: Path = PROJECT_ROOT / "data" / "studio_defaults.json"
     llm_provider: str = "gemini"
     openai_api_key: str = ""
     openai_base_url: str = ""
     openai_model: str = ""
+    groq_api_key: str = ""
+    groq_whisper_model: str = "whisper-large-v3-turbo"
     enable_multi_pass_refinement: bool = True
     enable_audio_pause_snap: bool = True
     enable_face_tracking: bool = True
@@ -192,6 +195,7 @@ class Settings:
             models_dir=assets_dir / "models",
             audio_dir=assets_dir / "audio",
             uploads_dir=data_dir / "uploads",
+            profiles_dir=data_dir / "profiles",
             cookies_path=cookies_path,
             studio_defaults_path=data_dir / "studio_defaults.json",
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
@@ -207,6 +211,11 @@ class Settings:
             openai_api_key=openai_key,
             openai_base_url=os.getenv("OPENAI_BASE_URL", default_base_url).strip(),
             openai_model=os.getenv("OPENAI_MODEL", "").strip(),
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            groq_whisper_model=os.getenv(
+                "GROQ_WHISPER_MODEL", "whisper-large-v3-turbo"
+            ).strip()
+            or "whisper-large-v3-turbo",
             enable_multi_pass_refinement=_env_bool("ENABLE_MULTI_PASS_REFINEMENT", True),
             enable_audio_pause_snap=_env_bool("ENABLE_AUDIO_PAUSE_SNAP", True),
             enable_face_tracking=_env_bool("ENABLE_FACE_TRACKING", True),
@@ -290,6 +299,7 @@ class Settings:
             self.outputs_dir,
             self.temp_dir,
             self.uploads_dir,
+            self.profiles_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
 

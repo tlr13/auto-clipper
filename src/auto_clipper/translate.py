@@ -15,12 +15,23 @@ from auto_clipper.models import Transcript, TranscriptSegment
 
 ProgressCallback = Callable[[str], None]
 
+TRANSLATION_LANGUAGE_NAMES: dict[str, str] = {
+    "en": "English",
+    "id": "Indonesian (Bahasa Indonesia)",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
+    "zh": "Simplified Chinese (中文)",
+    "es": "Spanish (Español)",
+    "fr": "French (Français)",
+    "ar": "Arabic (العربية)",
+}
+
 TRANSLATION_SYSTEM_INSTRUCTION = (
     "You are an expert short-form video subtitle translator (TikTok, YouTube Shorts, Reels). "
-    "Translate each non-English spoken subtitle segment into punchy, natural, idiomatic English "
-    "that preserves slang, humor, and emotion. If a segment is ALREADY natural English (with no "
-    "foreign words to translate), return an empty string `\"\"` for `en`. Return strictly valid "
-    "JSON matching the requested schema."
+    "Translate each spoken subtitle segment into punchy, natural, idiomatic text in the "
+    "requested target language that preserves slang, humor, and emotion. If a segment is "
+    "ALREADY natural in the target language (with no foreign words to translate), return an "
+    "empty string `\"\"` for `en`. Return strictly valid JSON matching the requested schema."
 )
 
 # Detects non-Latin scripts (CJK, Hiragana/Katakana, Hangul, Arabic, Cyrillic, Thai, Devanagari)
@@ -52,13 +63,20 @@ def _is_english_language_code(lang: str) -> bool:
     return code == "en" or code.startswith("en-") or code.startswith("en_")
 
 
-def needs_english_translation(
+def _matches_target_language(lang: str, target_language: str) -> bool:
+    code = (lang or "").strip().lower()
+    tgt = (target_language or "en").strip().lower()
+    return code == tgt or code.startswith(f"{tgt}-") or code.startswith(f"{tgt}_")
+
+
+def needs_translation(
     transcript: Transcript,
     *,
+    target_language: str = "en",
     clip_start: float | None = None,
     clip_end: float | None = None,
 ) -> bool:
-    """Return True if the target transcript slice is non-English or contains non-Latin script."""
+    """Return True if the target transcript slice needs translation into `target_language`."""
     if not transcript.segments:
         return False
 
@@ -76,11 +94,28 @@ def needs_english_translation(
     if all(seg.translation_en is not None for seg in target_segs):
         return False
 
-    if not _is_english_language_code(transcript.language):
+    if not _matches_target_language(transcript.language, target_language):
         return True
 
-    # Even when main language is English, translate if any segment uses non-Latin script (e.g. CJK)
-    return any(_NON_LATIN_SCRIPT_RE.search(seg.text) for seg in target_segs)
+    # Even when source matches English, translate segments containing non-Latin scripts
+    return target_language == "en" and any(
+        _NON_LATIN_SCRIPT_RE.search(seg.text) for seg in target_segs
+    )
+
+
+def needs_english_translation(
+    transcript: Transcript,
+    *,
+    clip_start: float | None = None,
+    clip_end: float | None = None,
+) -> bool:
+    """Return True if the target transcript slice is non-English or contains non-Latin script."""
+    return needs_translation(
+        transcript,
+        target_language="en",
+        clip_start=clip_start,
+        clip_end=clip_end,
+    )
 
 
 def _attach_whisper_fallback_translations(
@@ -126,10 +161,11 @@ def _attach_whisper_fallback_translations(
     return updated
 
 
-def translate_clip_transcript_to_english(
+def translate_clip_transcript(
     transcript: Transcript,
     settings: Settings,
     *,
+    target_language: str = "en",
     clip_start: float | None = None,
     clip_end: float | None = None,
     media_path: Path | None = None,
@@ -141,13 +177,18 @@ def translate_clip_transcript_to_english(
     progress_callback: ProgressCallback | None = None,
     retry_delay_seconds: float = 1.5,
 ) -> Transcript:
-    """Attach natural English `translation_en` to non-English segments in `[clip_start, clip_end]`.
+    """Translate segments in `[clip_start, clip_end]` into one of the 8 supported languages."""
+    tgt_code = (target_language or "en").strip().lower()
+    if tgt_code not in TRANSLATION_LANGUAGE_NAMES:
+        tgt_code = "en"
+    tgt_name = TRANSLATION_LANGUAGE_NAMES[tgt_code]
 
-    Uses the active LLM provider (Gemini 4 / OpenRouter / OpenAI / Ollama) first for idiomatic
-    bilingual subtitles, falling back cleanly to local `faster-whisper` (`task='translate'`) if
-    no LLM is configured or a network error occurs.
-    """
-    if not needs_english_translation(transcript, clip_start=clip_start, clip_end=clip_end):
+    if not needs_translation(
+        transcript,
+        target_language=tgt_code,
+        clip_start=clip_start,
+        clip_end=clip_end,
+    ):
         return transcript
 
     target_indices = [
@@ -171,15 +212,16 @@ def translate_clip_transcript_to_english(
         ]
         prompt = (
             f"Source transcript language: `{transcript.language}`.\n"
-            "Translate each numbered subtitle line below into concise, natural English suitable "
-            "for short-form bilingual video subtitles.\n"
+            f"Target subtitle language: **{tgt_name}** (`{tgt_code}`).\n"
+            f"Translate each numbered subtitle line below into concise, natural {tgt_name} "
+            "suitable for short-form bilingual video subtitles.\n"
             "- Keep each translation concise (match spoken pacing).\n"
-            "- If a line is ALREADY natural English, set `en` to `\"\"` (empty string).\n\n"
+            f"- If a line is ALREADY natural {tgt_name}, set `en` to `\"\"` (empty string).\n\n"
             "Lines:\n" + "\n".join(lines)
         )
         _notify(
             progress_callback,
-            f"Menerjemahkan {len(target_indices)} baris subtitle non-Inggris ke Bahasa Inggris...",
+            f"Menerjemahkan {len(target_indices)} baris subtitle ke {tgt_name}...",
         )
         try:
             clean_json, _ = generate_structured_json(
@@ -199,7 +241,6 @@ def translate_clip_transcript_to_english(
                         orig_idx = target_indices[pos]
                         en_clean = item.en.strip()
                         orig_clean = updated_segments[orig_idx].text.strip()
-                        # Avoid showing duplicate English when original is already identical
                         if en_clean and en_clean.lower() != orig_clean.lower():
                             updated_segments[orig_idx] = updated_segments[orig_idx].model_copy(
                                 update={"translation_en": en_clean}
@@ -212,9 +253,10 @@ def translate_clip_transcript_to_english(
         except Exception:
             pass
 
-    # Local offline fallback: faster-whisper native `task='translate'`
+    # Local offline fallback: faster-whisper native `task='translate'` (English only)
     if (
-        media_path is not None
+        tgt_code == "en"
+        and media_path is not None
         and media_path.is_file()
         and cut_start is not None
         and cut_end is not None
@@ -239,3 +281,36 @@ def translate_clip_transcript_to_english(
             pass
 
     return transcript.model_copy(update={"segments": updated_segments})
+
+
+def translate_clip_transcript_to_english(
+    transcript: Transcript,
+    settings: Settings,
+    *,
+    clip_start: float | None = None,
+    clip_end: float | None = None,
+    media_path: Path | None = None,
+    cut_start: float | None = None,
+    cut_end: float | None = None,
+    time_offset_seconds: float = 0.0,
+    ffmpeg_bin: str | None = None,
+    client: Any | None = None,
+    progress_callback: ProgressCallback | None = None,
+    retry_delay_seconds: float = 1.5,
+) -> Transcript:
+    """Backwards-compatible English wrapper around `translate_clip_transcript`."""
+    return translate_clip_transcript(
+        transcript,
+        settings,
+        target_language="en",
+        clip_start=clip_start,
+        clip_end=clip_end,
+        media_path=media_path,
+        cut_start=cut_start,
+        cut_end=cut_end,
+        time_offset_seconds=time_offset_seconds,
+        ffmpeg_bin=ffmpeg_bin,
+        client=client,
+        progress_callback=progress_callback,
+        retry_delay_seconds=retry_delay_seconds,
+    )

@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from auto_clipper.analyze import refine_clips, select_clips
+from auto_clipper.analyze import refine_clips, select_clips, select_clips_local_heuristic
 from auto_clipper.audio_ai import (
     generate_clip_metadata_from_audio,
     transcribe_clip_with_gemini_audio,
@@ -22,6 +22,7 @@ from auto_clipper.cutter import (
     ensure_ffmpeg_available,
     sanitize_filename,
 )
+from auto_clipper.diagnostics import resolve_render_output_dir
 from auto_clipper.editorial import (
     generate_editorial_commentary,
     probe_audio_duration,
@@ -30,7 +31,11 @@ from auto_clipper.editorial import (
 )
 from auto_clipper.encoders import resolve_video_encoder
 from auto_clipper.excitement import analyze_audio_excitement
-from auto_clipper.face_track import detect_facecam_region, track_face_crop_expression
+from auto_clipper.face_track import (
+    classify_clip_framing,
+    detect_facecam_region,
+    track_face_crop_expression,
+)
 from auto_clipper.gdrive import ingest_google_drive, is_google_drive_url
 from auto_clipper.grade import resolve_video_pre_filter
 from auto_clipper.ingest import (
@@ -58,8 +63,14 @@ from auto_clipper.pacing import (
 from auto_clipper.postprocess import deduplicate_and_rank_clips, snap_and_pad_clip
 from auto_clipper.qc import apply_two_pass_loudnorm
 from auto_clipper.social import save_caption_sidecar
-from auto_clipper.transcribe import transcribe_clip_slice, transcribe_video
-from auto_clipper.translate import translate_clip_transcript_to_english
+from auto_clipper.story import render_narrated_story
+from auto_clipper.subtitles import extract_clip_segments, save_srt_sidecar
+from auto_clipper.transcribe import (
+    transcribe_clip_slice,
+    transcribe_video,
+    transcribe_with_groq_whisper,
+)
+from auto_clipper.translate import translate_clip_transcript
 
 ProgressCallback = Callable[[str], None]
 MAX_AUTO_FULL_FALLBACK_SECONDS = 1200.0  # Never auto-download full VODs longer than 20 minutes
@@ -104,6 +115,9 @@ def discover_clips(
     min_clip_seconds: int | None = None,
     max_clip_seconds: int | None = None,
     max_clips: int | None = None,
+    focus_prompt: str = "",
+    use_local_heuristic: bool = False,
+    use_groq_whisper: bool = False,
     gemini_client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
 ) -> tuple[ClipManifest, Path]:
@@ -178,6 +192,21 @@ def discover_clips(
             if transcript is not None:
                 source = source.model_copy(update={"transcript_source": "youtube_captions"})
 
+        if transcript is None and use_groq_whisper and cfg.groq_api_key:
+            try:
+                transcript = transcribe_with_groq_whisper(
+                    source.local_path,
+                    cfg,
+                    progress_callback=progress_callback,
+                )
+                source = source.model_copy(update={"transcript_source": "groq_whisper"})
+            except Exception as groq_exc:
+                _notify(
+                    progress_callback,
+                    f"Groq Whisper gagal ({groq_exc}), beralih ke Whisper lokal...",
+                )
+                transcript = None
+
         if transcript is None:
             transcript = transcribe_video(
                 source.local_path,
@@ -192,31 +221,45 @@ def discover_clips(
     max_dur = max_clip_seconds or cfg.default_max_clip_seconds
     target_max = max_clips or cfg.default_max_clips
 
-    raw_candidates = select_clips(
-        transcript,
-        cfg,
-        video_source=source,
-        moment_mix=active_mix,
-        max_clips=target_max,
-        min_duration_seconds=min_dur,
-        max_duration_seconds=max_dur,
-        client=gemini_client,
-        progress_callback=progress_callback,
-    )
-
-    # Pass 2A + 2B: Optional Global Rank & Boundary Polish (safe-by-construction)
-    if cfg.enable_multi_pass_refinement and raw_candidates:
-        raw_candidates = refine_clips(
-            raw_candidates,
+    if use_local_heuristic:
+        raw_candidates = select_clips_local_heuristic(
+            transcript,
+            video_source=source,
+            moment_mix=active_mix,
+            min_duration_seconds=min_dur,
+            max_duration_seconds=max_dur,
+            max_clips=target_max,
+            focus_prompt=focus_prompt,
+            progress_callback=progress_callback,
+        )
+    else:
+        raw_candidates = select_clips(
             transcript,
             cfg,
+            video_source=source,
+            moment_mix=active_mix,
             max_clips=target_max,
             min_duration_seconds=min_dur,
             max_duration_seconds=max_dur,
-            moment_mix=active_mix,
+            focus_prompt=focus_prompt,
             client=gemini_client,
             progress_callback=progress_callback,
         )
+
+        # Pass 2A + 2B: Optional Global Rank & Boundary Polish (safe-by-construction)
+        if cfg.enable_multi_pass_refinement and raw_candidates:
+            raw_candidates = refine_clips(
+                raw_candidates,
+                transcript,
+                cfg,
+                max_clips=target_max,
+                min_duration_seconds=min_dur,
+                max_duration_seconds=max_dur,
+                moment_mix=active_mix,
+                focus_prompt=focus_prompt,
+                client=gemini_client,
+                progress_callback=progress_callback,
+            )
 
     _notify(progress_callback, "Menjalankan boundary snapping, padding, dan deduplikasi klip...")
     snapped = [
@@ -261,6 +304,8 @@ def _options_require_studio_engine(options: RenderOptions) -> bool:
         or options.caption_style != "none"
         or options.show_opening_hook
         or options.watermark_enabled
+        or options.show_source_badge
+        or options.isolate_render_subfolders
         or options.bgm_enabled
         or options.hook_sfx_enabled
         or abs(options.original_audio_volume - 1.0) > 0.01
@@ -275,7 +320,7 @@ def _options_require_studio_engine(options: RenderOptions) -> bool:
         or options.enable_dead_air_cut
         or options.two_pass_loudnorm
         or options.hardware_encoder != "auto"
-        or options.render_mode == "merged"
+        or options.render_mode in {"merged", "narrated_story"}
         or bool(options.file_name_prefix.strip())
         or bool(options.file_name_suffix.strip())
     )
@@ -318,6 +363,25 @@ def render_manifest(
         )
 
     options = render_options or RenderOptions()
+    if options.render_mode == "narrated_story" and not options.story_keep_separate_clips:
+        story_path, story_dur, final_manifest = render_narrated_story(
+            manifest,
+            cfg,
+            manifest_path=manifest_path,
+            render_options=options,
+            clip_indices=[i for i, _ in selected_pairs],
+            progress_callback=progress_callback,
+        )
+        return PipelineResult(
+            source=final_manifest.source,
+            transcript_path=final_manifest.transcript_path,
+            manifest_path=manifest_path,
+            manifest=final_manifest,
+            clips=[],
+            story_path=story_path,
+            story_duration_seconds=story_dur,
+        )
+
     has_advanced_fx = _options_require_studio_engine(options)
     has_pending_auto_titles = any(c.needs_auto_title for _, c in selected_pairs)
 
@@ -393,18 +457,24 @@ def render_manifest(
         if options.file_name_suffix.strip()
         else ""
     )
+    render_outputs_dir = resolve_render_output_dir(
+        cfg.outputs_dir,
+        manifest.source.title,
+        isolate_subfolders=options.isolate_render_subfolders,
+    )
 
     for order_idx, (cand_idx, candidate) in enumerate(selected_pairs, start=1):
         slug = sanitize_filename(candidate.title)
         layout_suffix = f"_{options.layout}" if options.layout != "original" else ""
         output_path = (
-            cfg.outputs_dir
+            render_outputs_dir
             / f"{prefix_part}{stem}_clip{cand_idx + 1:02d}_{slug}{layout_suffix}{suffix_part}.mp4"
         )
 
         temp_section: Path | None = None
         temp_ass: Path | None = None
         temp_hook_banner: Path | None = None
+        temp_source_badge: Path | None = None
         try:
             if full_fallback_path is not None:
                 source_video = full_fallback_path
@@ -489,13 +559,42 @@ def render_manifest(
                         }
                     )
 
-            # Dynamic YuNet ONNX Face-Tracking & Auto Facecam detection
+            # Dynamic YuNet ONNX Face-Tracking, AUTO AI Smart Reframe, & Auto Facecam detection
+            effective_layout = options.layout
             dynamic_crop_x: str | None = None
             custom_facecam_crop: str | None = None
-            if (
+            dual_split_crops: tuple[str, str] | None = None
+
+            if options.layout == "auto_ai":
+                _notify(
+                    progress_callback,
+                    f"Menganalisis komposisi wajah (AUTO AI Smart Reframe) klip #{cand_idx + 1}...",
+                )
+                decision = classify_clip_framing(
+                    source_video,
+                    cut_start,
+                    cut_end,
+                    yunet_model_path=yunet_model,
+                )
+                if decision.mode == "dual_split" and decision.top_crop_expr:
+                    effective_layout = "vertical_dual_split"
+                    dual_split_crops = (
+                        decision.top_crop_expr,
+                        decision.bottom_crop_expr or "crop=iw*0.48:ih:iw*0.52:0",
+                    )
+                elif decision.mode == "single_face":
+                    effective_layout = "vertical_crop"
+                    dynamic_crop_x = decision.crop_x_expr
+                else:
+                    effective_layout = "vertical_blur"
+                _notify(
+                    progress_callback,
+                    f"AUTO AI memilih framing `{effective_layout}` untuk klip #{cand_idx + 1}.",
+                )
+            elif (
                 options.enable_face_tracking
                 and options.crop_x_percent is None
-                and options.layout in {"vertical_crop", "square_crop"}
+                and options.layout in {"vertical_crop", "portrait_crop", "square_crop"}
             ):
                 _notify(
                     progress_callback,
@@ -535,9 +634,21 @@ def render_manifest(
 
             clip_transcript = transcript
             gemini_translated_already = False
+            used_subtitle_override = False
 
             if has_advanced_fx:
-                if options.caption_style != "none" and options.subtitle_source == "gemini_audio":
+                if active_candidate.subtitle_override:
+                    # Zero-token re-burn: reuse exact user-edited or saved clip subtitles
+                    clip_transcript = Transcript(
+                        language="auto",
+                        segments=active_candidate.subtitle_override,
+                    )
+                    used_subtitle_override = True
+                    _notify(
+                        progress_callback,
+                        f"Memakai subtitle tersimpan/editan klip #{cand_idx + 1} (0 token AI).",
+                    )
+                elif options.caption_style != "none" and options.subtitle_source == "gemini_audio":
                     try:
                         if active_candidate.needs_auto_title:
                             meta, gemini_clip_tr = generate_clip_metadata_from_audio(
@@ -549,7 +660,10 @@ def render_manifest(
                                 creator_name=manifest.source.channel_name or "",
                                 safe_mode=cfg.safe_social_captions,
                                 include_transcript=True,
-                                include_english_translation=options.subtitle_translation != "none",
+                                include_english_translation=(
+                                    options.subtitle_translation != "none"
+                                    and options.subtitle_target_language == "en"
+                                ),
                                 time_offset_seconds=active_candidate.start_seconds,
                                 fallback_title=active_candidate.title,
                                 ffmpeg_bin=ffmpeg_exe,
@@ -571,17 +685,59 @@ def render_manifest(
                                 cut_end,
                                 cfg,
                                 time_offset_seconds=active_candidate.start_seconds,
-                                include_english_translation=options.subtitle_translation != "none",
+                                include_english_translation=(
+                                    options.subtitle_translation != "none"
+                                    and options.subtitle_target_language == "en"
+                                ),
                                 ffmpeg_bin=ffmpeg_exe,
                                 progress_callback=progress_callback,
                             )
                         if gemini_clip_tr.segments:
                             clip_transcript = gemini_clip_tr
-                            gemini_translated_already = options.subtitle_translation != "none"
+                            gemini_translated_already = (
+                                options.subtitle_translation != "none"
+                                and options.subtitle_target_language == "en"
+                            )
                     except Exception as gem_exc:
                         _notify(
                             progress_callback,
                             f"Gemini Audio gagal ({gem_exc}), beralih ke Whisper lokal...",
+                        )
+                        try:
+                            whisper_clip_tr = transcribe_clip_slice(
+                                source_video,
+                                cut_start,
+                                cut_end,
+                                cfg,
+                                time_offset_seconds=active_candidate.start_seconds,
+                                ffmpeg_bin=ffmpeg_exe,
+                                progress_callback=progress_callback,
+                            )
+                            if whisper_clip_tr.segments:
+                                clip_transcript = whisper_clip_tr
+                        except Exception:
+                            pass
+                elif (
+                    options.caption_style != "none"
+                    and options.subtitle_source == "groq_whisper"
+                    and cfg.groq_api_key
+                ):
+                    try:
+                        groq_clip_tr = transcribe_with_groq_whisper(
+                            source_video,
+                            cfg,
+                            start_seconds=cut_start,
+                            end_seconds=cut_end,
+                            time_offset_seconds=active_candidate.start_seconds,
+                            ffmpeg_bin=ffmpeg_exe,
+                            progress_callback=progress_callback,
+                        )
+                        if groq_clip_tr.segments:
+                            clip_transcript = groq_clip_tr
+                    except Exception as groq_exc:
+                        _notify(
+                            progress_callback,
+                            f"Groq Whisper gagal ({groq_exc}), beralih ke Whisper lokal...",
                         )
                         try:
                             whisper_clip_tr = transcribe_clip_slice(
@@ -646,7 +802,7 @@ def render_manifest(
                     f"{prefix_part}{stem}_clip{cand_idx + 1:02d}_"
                     f"{slug}{layout_suffix}{suffix_part}.mp4"
                 )
-                output_path = cfg.outputs_dir / out_name
+                output_path = render_outputs_dir / out_name
                 updated_candidates[cand_idx] = active_candidate
                 manifest_mutated = True
                 if clip_transcript is not None and clip_transcript.segments:
@@ -665,9 +821,10 @@ def render_manifest(
                     and not gemini_translated_already
                 ):
                     try:
-                        clip_transcript = translate_clip_transcript_to_english(
+                        clip_transcript = translate_clip_transcript(
                             clip_transcript,
                             cfg,
+                            target_language=options.subtitle_target_language,
                             clip_start=active_candidate.start_seconds,
                             clip_end=active_candidate.end_seconds,
                             media_path=source_video,
@@ -679,6 +836,27 @@ def render_manifest(
                         )
                     except Exception:
                         pass
+
+                # Persist exact pre-cut segments on manifest so user can inspect/fix & re-burn later
+                srt_segments_snapshot = (
+                    extract_clip_segments(
+                        clip_transcript,
+                        active_candidate.start_seconds,
+                        active_candidate.end_seconds,
+                    )
+                    if clip_transcript is not None
+                    else []
+                )
+                if (
+                    not used_subtitle_override
+                    and srt_segments_snapshot
+                    and active_candidate.subtitle_override is None
+                ):
+                    active_candidate = active_candidate.model_copy(
+                        update={"subtitle_override": srt_segments_snapshot}
+                    )
+                    updated_candidates[cand_idx] = active_candidate
+                    manifest_mutated = True
 
                 # Auto HDR->SDR tone mapping & per-clip data-driven color grading (video-use)
                 if options.color_grade != "none" or options.auto_hdr_tonemap:
@@ -836,15 +1014,22 @@ def render_manifest(
                     )
 
                 use_two_pass_ln = options.two_pass_loudnorm and cfg.audio_loudnorm
+                effective_options = (
+                    options.model_copy(update={"layout": effective_layout})
+                    if effective_layout != options.layout
+                    else options
+                )
                 plan = build_render_plan(
                     candidate=active_candidate,
-                    options=options,
+                    options=effective_options,
                     transcript=clip_transcript,
                     temp_dir=cfg.temp_dir,
                     clip_index=cand_idx + 1,
                     fonts_dir=fonts_dir,
                     dynamic_crop_x_expr=dynamic_crop_x,
                     custom_facecam_crop=custom_facecam_crop,
+                    dual_split_crops=dual_split_crops,
+                    source_channel_name=manifest.source.channel_name or "",
                     audio_loudnorm=cfg.audio_loudnorm and not use_two_pass_ln,
                     intro_vo_path=intro_vo_path,
                     intro_vo_duration=intro_vo_duration,
@@ -863,6 +1048,7 @@ def render_manifest(
                 output_duration_override = plan.output_duration_seconds
                 temp_ass = plan.ass_path
                 temp_hook_banner = plan.hook_banner_path
+                temp_source_badge = plan.source_badge_path
 
             _notify(
                 progress_callback,
@@ -917,6 +1103,22 @@ def render_manifest(
                 rendered_clip = rendered_clip.model_copy(update=qc_updates)
 
             save_caption_sidecar(rendered_clip.output_path, rendered_clip.candidate)
+            srt_source_segs = rendered_clip.candidate.subtitle_override or (
+                extract_clip_segments(
+                    clip_transcript,
+                    active_candidate.start_seconds,
+                    active_candidate.end_seconds,
+                )
+                if clip_transcript is not None
+                else []
+            )
+            if srt_source_segs:
+                save_srt_sidecar(
+                    rendered_clip.output_path,
+                    srt_source_segs,
+                    clip_start=active_candidate.start_seconds,
+                    translation_mode=options.subtitle_translation,
+                )
             rendered_clips.append(rendered_clip)
         except Exception as exc:
             if not continue_on_error:
@@ -933,7 +1135,7 @@ def render_manifest(
                 )
             )
         finally:
-            for tmp in (temp_section, temp_ass, temp_hook_banner):
+            for tmp in (temp_section, temp_ass, temp_hook_banner, temp_source_badge):
                 if tmp is not None and tmp.exists():
                     try:
                         tmp.unlink()
@@ -943,7 +1145,7 @@ def render_manifest(
     compilation_path: Path | None = None
     if options.render_mode == "merged" and len(rendered_clips) >= 2:
         comp_slug = sanitize_filename(options.compilation_title or f"{stem}_compilation")
-        comp_target = cfg.outputs_dir / f"{prefix_part}{comp_slug}{suffix_part}.mp4"
+        comp_target = render_outputs_dir / f"{prefix_part}{comp_slug}{suffix_part}.mp4"
         compilation_path = concat_clips_to_compilation(
             [rc.output_path for rc in rendered_clips],
             comp_target,
@@ -962,6 +1164,18 @@ def render_manifest(
     if manifest_mutated and manifest_path is not None:
         save_manifest(final_manifest, manifest_path)
 
+    story_path: Path | None = None
+    story_dur: float | None = None
+    if options.render_mode == "narrated_story":
+        story_path, story_dur, final_manifest = render_narrated_story(
+            final_manifest,
+            cfg,
+            manifest_path=manifest_path,
+            render_options=options,
+            clip_indices=[i for i, _ in selected_pairs],
+            progress_callback=progress_callback,
+        )
+
     _notify(
         progress_callback,
         f"Selesai merender {len(rendered_clips)} klip ke `{cfg.outputs_dir.name}/`"
@@ -975,6 +1189,8 @@ def render_manifest(
         clips=rendered_clips,
         failed_clips=failed_clips,
         compilation_path=compilation_path,
+        story_path=story_path,
+        story_duration_seconds=story_dur,
     )
 
 

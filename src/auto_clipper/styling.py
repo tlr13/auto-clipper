@@ -53,6 +53,8 @@ class CaptionTheme:
     outline_width: int
     shadow: int
     uppercase: bool
+    border_style: int = 1
+    back_color: str = "&H80000000"
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,7 @@ class RenderFilterPlan:
     map_audio_label: str | None = None
     ass_path: Path | None = None
     hook_banner_path: Path | None = None
+    source_badge_path: Path | None = None
     output_duration_seconds: float | None = None
 
 
@@ -81,6 +84,16 @@ CAPTION_THEMES: dict[CaptionStyle, CaptionTheme] = {
         shadow=3,
         uppercase=True,
     ),
+    "youtube_yellow": CaptionTheme(
+        font_name="Anton",
+        font_size=80,
+        primary_color="&H00FFFFFF",
+        active_color="&H0000E8FF",  # crisp YouTube yellow
+        outline_color="&H00000000",
+        outline_width=7,
+        shadow=3,
+        uppercase=True,
+    ),
     "mrbeast": CaptionTheme(
         font_name="Impact",
         font_size=82,
@@ -90,6 +103,30 @@ CAPTION_THEMES: dict[CaptionStyle, CaptionTheme] = {
         outline_width=7,
         shadow=4,
         uppercase=True,
+    ),
+    "box_red": CaptionTheme(
+        font_name="Montserrat",
+        font_size=70,
+        primary_color="&H00FFFFFF",
+        active_color="&H0000FFFF",
+        outline_color="&H001818E0",  # vivid red box (BGR)
+        outline_width=12,
+        shadow=0,
+        uppercase=True,
+        border_style=3,
+        back_color="&H001818E0",
+    ),
+    "box_yellow": CaptionTheme(
+        font_name="Montserrat",
+        font_size=70,
+        primary_color="&H00101010",
+        active_color="&H001818E0",
+        outline_color="&H0000E8FF",  # bright yellow box (BGR)
+        outline_width=12,
+        shadow=0,
+        uppercase=True,
+        border_style=3,
+        back_color="&H0000E8FF",
     ),
     "neon": CaptionTheme(
         font_name="Arial Black",
@@ -110,6 +147,36 @@ CAPTION_THEMES: dict[CaptionStyle, CaptionTheme] = {
         outline_width=4,
         shadow=2,
         uppercase=False,
+    ),
+    "minimal_white": CaptionTheme(
+        font_name="Inter",
+        font_size=60,
+        primary_color="&H00FFFFFF",
+        active_color="&H00FFFFFF",
+        outline_color="&H00000000",
+        outline_width=3,
+        shadow=2,
+        uppercase=False,
+    ),
+    "editorial_warm": CaptionTheme(
+        font_name="Poppins",
+        font_size=64,
+        primary_color="&H00EAEFF5",
+        active_color="&H0080C8FF",  # warm amber highlight
+        outline_color="&H00141418",
+        outline_width=4,
+        shadow=2,
+        uppercase=False,
+    ),
+    "arcade_retro": CaptionTheme(
+        font_name="Bebas Neue",
+        font_size=84,
+        primary_color="&H00F0FFE0",
+        active_color="&H00FF38B8",  # neon magenta highlight
+        outline_color="&H00180028",
+        outline_width=6,
+        shadow=4,
+        uppercase=True,
     ),
 }
 
@@ -433,6 +500,7 @@ _PILL_BANNER_PALETTES: dict[str, tuple[_RGBA, _RGBA, _RGBA]] = {
     "white_pill": ((255, 255, 255, 255), (12, 12, 14, 255), (0, 0, 0, 62)),
     "yellow_pill": ((255, 232, 0, 255), (12, 12, 14, 255), (0, 0, 0, 72)),
     "black_pill": ((14, 14, 18, 240), (255, 255, 255, 255), (0, 0, 0, 76)),
+    "red_gradient": ((224, 30, 34, 255), (255, 255, 255, 255), (0, 0, 0, 88)),
 }
 
 
@@ -778,9 +846,34 @@ def render_pill_hook_banner_png(
 
     pill_alpha = mask.point(lambda p: int(p * bg_rgba[3] / 255))
     pill_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    pill_fill = Image.new("RGBA", (canvas_w, canvas_h), (*bg_rgba[:3], 255))
-    pill_layer.paste(pill_fill, (0, 0), pill_alpha)
-    img = Image.alpha_composite(img, pill_layer)
+    if style == "red_gradient":
+        # Classic Red Pro: smooth vertical red gradient fill + subtle top highlight rim
+        grad = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        gdraw = ImageDraw.Draw(grad)
+        top_c = (232, 34, 34)
+        bot_c = (148, 10, 14)
+        for y in range(canvas_h):
+            t_r = y / max(1, canvas_h - 1)
+            r = int(round(top_c[0] + (bot_c[0] - top_c[0]) * t_r))
+            g = int(round(top_c[1] + (bot_c[1] - top_c[1]) * t_r))
+            b = int(round(top_c[2] + (bot_c[2] - top_c[2]) * t_r))
+            gdraw.line([(0, y), (canvas_w, y)], fill=(r, g, b, 255))
+        pill_layer.paste(grad, (0, 0), pill_alpha)
+        img = Image.alpha_composite(img, pill_layer)
+        # Subtle specular top rim ONLY along the very top pill edge (keeps fused seam seamless)
+        rim = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        rdraw = ImageDraw.Draw(rim)
+        top_bx0, top_by0, top_bx1, _top_by1 = boxes[0]
+        rdraw.line(
+            [(top_bx0 + radius, top_by0 + ss), (top_bx1 - radius, top_by0 + ss)],
+            fill=(255, 135, 135, 120),
+            width=max(1, ss),
+        )
+        img = Image.alpha_composite(img, rim)
+    else:
+        pill_fill = Image.new("RGBA", (canvas_w, canvas_h), (*bg_rgba[:3], 255))
+        pill_layer.paste(pill_fill, (0, 0), pill_alpha)
+        img = Image.alpha_composite(img, pill_layer)
 
     tdraw = ImageDraw.Draw(img)
     for idx, line in enumerate(chosen_lines):
@@ -795,6 +888,77 @@ def render_pill_hook_banner_png(
     out_h = max(2, canvas_h // ss)
     final_img = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
 
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    final_img.save(output_path, format="PNG")
+    return output_path, out_w, out_h
+
+
+def render_source_badge_png(
+    channel_name: str,
+    output_path: Path,
+    *,
+    play_res_x: int = 1080,
+    play_res_y: int = 1920,
+    fonts_dir: Path | None = None,
+) -> tuple[Path, int, int]:
+    """Render a frosted dark creator attribution pill (`▶ CHANNEL NAME`) with 2x supersampling."""
+    from PIL import Image, ImageDraw
+
+    label = channel_name.strip().upper()[:28]
+    ss = 2
+    scale_f = 1.0 if play_res_y > play_res_x else 0.85
+    fs = max(22, int(round(26 * scale_f)))
+    hi_font = _load_pil_font("Inter", fs * ss, fonts_dir=fonts_dir, needs_cjk=_contains_cjk(label))
+
+    pad_x = 18 * ss
+    pad_y = 10 * ss
+    icon_w = int(round(32 * scale_f * ss))
+    icon_h = int(round(22 * scale_f * ss))
+    gap = 12 * ss
+    lbbox = hi_font.getbbox(label)
+    tw = max(1, lbbox[2] - lbbox[0])
+    th = max(1, lbbox[3] - lbbox[1])
+
+    canvas_h = max(icon_h, th) + 2 * pad_y
+    canvas_w = pad_x + icon_w + gap + tw + pad_x
+    rad = canvas_h // 2
+
+    img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle(
+        [0, 0, canvas_w - 1, canvas_h - 1],
+        radius=rad,
+        fill=(14, 14, 18, 192),
+        outline=(255, 255, 255, 55),
+        width=max(1, ss),
+    )
+    # YouTube-style rounded red play badge + crisp white triangle
+    ix0 = pad_x
+    iy0 = (canvas_h - icon_h) // 2
+    draw.rounded_rectangle(
+        [ix0, iy0, ix0 + icon_w, iy0 + icon_h],
+        radius=max(4, 6 * ss),
+        fill=(230, 33, 23, 255),
+    )
+    tri_cx = ix0 + icon_w // 2
+    tri_cy = iy0 + icon_h // 2
+    tri_h = int(icon_h * 0.48)
+    tri_w = int(tri_h * 0.92)
+    draw.polygon(
+        [
+            (tri_cx - tri_w // 2 + ss, tri_cy - tri_h // 2),
+            (tri_cx - tri_w // 2 + ss, tri_cy + tri_h // 2),
+            (tri_cx + tri_w // 2 + ss, tri_cy),
+        ],
+        fill=(255, 255, 255, 255),
+    )
+    tx = ix0 + icon_w + gap - lbbox[0]
+    ty = (canvas_h - th) // 2 - lbbox[1]
+    draw.text((tx, ty), label, font=hi_font, fill=(255, 255, 255, 245))
+
+    out_w = max(2, canvas_w // ss)
+    out_h = max(2, canvas_h // ss)
+    final_img = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     final_img.save(output_path, format="PNG")
     return output_path, out_w, out_h
@@ -970,13 +1134,16 @@ def build_ass_script(
         return None
 
     cap_font = options.caption_font.strip() or theme.font_name
+    cjk_target = options.subtitle_target_language in {"ja", "ko", "zh"}
     if wants_captions and transcript is not None:
         clip_text_sample = "".join(
             seg.text
             for seg in transcript.segments
             if seg.end > candidate.start_seconds and seg.start < candidate.end_seconds
         )
-        if options.subtitle_translation != "translate_en" and _contains_cjk(clip_text_sample):
+        if (options.subtitle_translation != "translate_en" and _contains_cjk(clip_text_sample)) or (
+            options.subtitle_translation == "translate_en" and cjk_target
+        ):
             cap_font = _resolve_cjk_safe_font(cap_font)
     cap_font_size = (
         options.caption_font_size
@@ -1025,6 +1192,8 @@ def build_ass_script(
     # Bilingual English translation sits cleanly BELOW Karaoke (Alignment=8 grows downward
     # while Karaoke Alignment=2 grows upward -> zero collision regardless of line wrap!)
     trans_font = options.caption_font.strip() or "Montserrat"
+    if cjk_target and options.subtitle_translation == "bilingual_en":
+        trans_font = _resolve_cjk_safe_font(trans_font)
     trans_font_size = max(34, int(round(cap_font_size * 0.68)))
     trans_margin_v = max(
         40,
@@ -1066,9 +1235,9 @@ def build_ass_script(
             "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
             "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
             f"Style: Karaoke,{cap_font},{cap_font_size},{theme.primary_color},"
-            f"{theme.active_color},{theme.outline_color},&H80000000,-1,0,0,0,100,100,0,0,"
-            f"1,{theme.outline_width},{theme.shadow},2,{cap_margin_lr},{cap_margin_lr},"
-            f"{cap_margin_v},1",
+            f"{theme.active_color},{theme.outline_color},{theme.back_color},-1,0,0,0,100,100,0,0,"
+            f"{theme.border_style},{theme.outline_width},{theme.shadow},2,"
+            f"{cap_margin_lr},{cap_margin_lr},{cap_margin_v},1",
             f"Style: TranslationEn,{trans_font},{trans_font_size},&H00FFFFFF,&H0000FFFF,"
             f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,"
             f"1,5,2,8,{cap_margin_lr},{cap_margin_lr},{trans_margin_v},1",
@@ -1320,8 +1489,16 @@ def _resolve_crop_x_arg(
 
 
 def _layout_dimensions(layout: LayoutMode) -> tuple[int, int]:
-    if layout in {"vertical_crop", "vertical_blur", "vertical_split"}:
+    if layout in {
+        "vertical_crop",
+        "vertical_blur",
+        "vertical_split",
+        "vertical_dual_split",
+        "auto_ai",
+    }:
         return 1080, 1920
+    if layout in {"portrait_crop", "portrait_blur"}:
+        return 1080, 1350
     if layout in {"square_crop", "square_blur"}:
         return 1080, 1080
     return 1920, 1080
@@ -1336,6 +1513,7 @@ def build_layout_filter(
     dynamic_crop_x_expr: str | None = None,
     crop_x_percent: float | None = None,
     custom_facecam_crop: str | None = None,
+    dual_split_crops: tuple[str, str] | None = None,
 ) -> tuple[str | None, str | None, str]:
     """Return `(filter_complex, simple_vf, map_video_label)` for FFmpeg rendering."""
     ass_clause = _build_ass_clause(ass_path, fonts_dir=fonts_dir)
@@ -1347,7 +1525,7 @@ def build_layout_filter(
     if layout == "original":
         return None, (ass_clause or None), "[vout]"
 
-    if layout in {"vertical_crop", "square_crop"}:
+    if layout in {"vertical_crop", "portrait_crop", "square_crop", "auto_ai"}:
         out_w, out_h = _layout_dimensions(layout)
         crop_part = f"crop={out_w}:{out_h}:{crop_x}:0" if crop_x else f"crop={out_w}:{out_h}"
         vf = (
@@ -1358,9 +1536,14 @@ def build_layout_filter(
             vf = f"{vf},{ass_clause}"
         return None, vf, "[vout]"
 
-    if layout in {"vertical_blur", "square_blur"}:
+    if layout in {"vertical_blur", "portrait_blur", "square_blur"}:
         out_w, out_h = _layout_dimensions(layout)
-        blur_w, blur_h = (270, 480) if layout == "vertical_blur" else (270, 270)
+        if layout == "vertical_blur":
+            blur_w, blur_h = 270, 480
+        elif layout == "portrait_blur":
+            blur_w, blur_h = 270, 338
+        else:
+            blur_w, blur_h = 270, 270
         post = f",{ass_clause}" if ass_clause else ""
         fc = (
             "[0:v]split=2[bg][fg];"
@@ -1370,6 +1553,22 @@ def build_layout_filter(
             "setsar=1[bg_out];"
             f"[fg]scale={out_w}:-2:force_original_aspect_ratio=decrease,setsar=1[fg_out];"
             f"[bg_out][fg_out]overlay=(W-w)/2:(H-h)/2{post}[vout]"
+        )
+        return fc, None, "[vout]"
+
+    if layout == "vertical_dual_split":
+        top_crop, bot_crop = dual_split_crops or (
+            "crop=iw*0.50:ih:0:0",
+            "crop=iw*0.50:ih:iw*0.50:0",
+        )
+        post = f",{ass_clause}" if ass_clause else ""
+        fc = (
+            "[0:v]split=2[spk_a][spk_b];"
+            f"[spk_a]{top_crop},scale=1080:960:force_original_aspect_ratio=increase,"
+            "crop=1080:960,setsar=1[top_out];"
+            f"[spk_b]{bot_crop},scale=1080:960:force_original_aspect_ratio=increase,"
+            "crop=1080:960,setsar=1[bot_out];"
+            f"[top_out][bot_out]vstack=inputs=2{post}[vout]"
         )
         return fc, None, "[vout]"
 
@@ -1399,6 +1598,8 @@ def build_render_plan(
     fonts_dir: Path | None = None,
     dynamic_crop_x_expr: str | None = None,
     custom_facecam_crop: str | None = None,
+    dual_split_crops: tuple[str, str] | None = None,
+    source_channel_name: str = "",
     audio_loudnorm: bool = True,
     intro_vo_path: Path | None = None,
     intro_vo_duration: float = 0.0,
@@ -1488,6 +1689,7 @@ def build_render_plan(
         dynamic_crop_x_expr=dynamic_crop_x_expr,
         crop_x_percent=options.crop_x_percent,
         custom_facecam_crop=custom_facecam_crop,
+        dual_split_crops=dual_split_crops,
     )
 
     extra_inputs: list[tuple[list[str], Path]] = []
@@ -1538,6 +1740,23 @@ def build_render_plan(
         extra_inputs.append(([], options.watermark_image_path))
         next_input_idx += 1
 
+    source_badge_path: Path | None = None
+    source_badge_idx: int | None = None
+    badge_label = (options.source_badge_text.strip() or source_channel_name.strip())
+    if options.show_source_badge and badge_label:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        badge_target = temp_dir / f"clip_{clip_index:02d}_source_badge.png"
+        source_badge_path, _sbw, _sbh = render_source_badge_png(
+            badge_label,
+            badge_target,
+            play_res_x=play_w,
+            play_res_y=play_h,
+            fonts_dir=fonts_dir,
+        )
+        source_badge_idx = next_input_idx
+        extra_inputs.append(([], source_badge_path))
+        next_input_idx += 1
+
     vo_idx: int | None = None
     if has_intro_vo and intro_vo_path is not None:
         vo_idx = next_input_idx
@@ -1574,6 +1793,7 @@ def build_render_plan(
     has_video_overlays = (
         hook_banner_idx is not None
         or wm_idx is not None
+        or source_badge_idx is not None
         or has_post_layout_video_fx
     )
     needs_audio_complex = (
@@ -1720,6 +1940,18 @@ def build_render_plan(
         )
         base_v_label = "[vwm]"
 
+    if source_badge_idx is not None:
+        badge_margin_b = (
+            116
+            if (options.watermark_enabled and options.watermark_position == "bottom_left")
+            else 42
+        )
+        fc_parts.append(
+            f"{base_v_label}[{source_badge_idx}:v]"
+            f"overlay=36:H-h-{badge_margin_b}:format=auto:eof_action=repeat[vsb]"
+        )
+        base_v_label = "[vsb]"
+
     if base_v_label != "[vout]" and fc_parts and fc_parts[-1].endswith(base_v_label):
         fc_parts[-1] = fc_parts[-1][: -len(base_v_label)] + "[vout]"
 
@@ -1834,6 +2066,7 @@ def build_render_plan(
         map_audio_label=map_audio_label,
         ass_path=ass_path,
         hook_banner_path=hook_banner_path,
+        source_badge_path=source_badge_path,
         output_duration_seconds=total_dur if needs_duration_override else None,
     )
 

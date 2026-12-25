@@ -529,10 +529,15 @@ def evaluate_transformative_readiness(
     passed: list[str] = []
     missing: list[str] = []
 
-    has_vo = options.voiceover_source == "ai_tts" or (
-        options.voiceover_source == "custom_file"
-        and options.voiceover_custom_path is not None
-        and options.voiceover_custom_path.is_file()
+    is_narrated_story = options.render_mode == "narrated_story"
+    has_vo = (
+        (is_narrated_story and options.story_enable_tts)
+        or options.voiceover_source == "ai_tts"
+        or (
+            options.voiceover_source == "custom_file"
+            and options.voiceover_custom_path is not None
+            and options.voiceover_custom_path.is_file()
+        )
     )
     has_script = bool(
         candidate is not None
@@ -542,12 +547,13 @@ def evaluate_transformative_readiness(
 
     if has_vo:
         score += 35
-        label = (
-            "Voiceover Komentar AI Host (Gemini 3.8 TTS)"
-            if options.voiceover_source == "ai_tts"
-            else "Voiceover Komentar Suara Asli (Custom Audio)"
-        )
-        if has_script and options.voiceover_source == "ai_tts":
+        if is_narrated_story and options.story_enable_tts:
+            label = "Narasi Suara Menyeluruh AI Host (Gemini 3.8 TTS · Multi-Beat)"
+        elif options.voiceover_source == "ai_tts":
+            label = "Voiceover Komentar AI Host (Gemini 3.8 TTS)"
+        else:
+            label = "Voiceover Komentar Suara Asli (Custom Audio)"
+        if has_script and options.voiceover_source == "ai_tts" and not is_narrated_story:
             label += " + Naskah siap"
         passed.append(label)
     else:
@@ -556,7 +562,12 @@ def evaluate_transformative_readiness(
             "untuk konten transformatif"
         )
 
-    if has_vo and options.editorial_intro_mode == "cold_open":
+    if is_narrated_story:
+        score += 20
+        passed.append(
+            "Format Narrated Breakdown / Multi-Clip Story (Narasi Menyeluruh + Multi-Klip)"
+        )
+    elif has_vo and options.editorial_intro_mode == "cold_open":
         score += 20
         passed.append("Struktur Non-Linear: Cold-Open Teaser Klimaks + Ducking Audio")
     elif has_vo:

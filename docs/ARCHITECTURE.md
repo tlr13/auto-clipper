@@ -29,7 +29,10 @@ flowchart LR
         U -->|"Jika Full Video / GDrive"| AS
         AS --> ST["styling.py + editorial.py (9:16/1:1, Grade/HDR, Jump-Cut, Cold-Open, ASS, BGM/SFX)"]
         ST --> F["cutter.py + encoders.py + qc.py (FFmpeg Accurate, 2-Pass -14 LUFS, Filmstrip QC)"]
-        F --> O["data/outputs/*.mp4 + packaging.py (.ZIP) + social.py (.caption.txt)"]
+        ST --> SR["story.py (Narrated Breakdown Multi-Beat Assembly)"]
+        SR --> O
+        F --> O["data/outputs/*.mp4 + packaging.py (.ZIP) + social.py (.caption.txt) + .srt"]
+        M --> NLE["nle_export.py (Premiere Pro XML + DaVinci FCPXML v1.10 + .srt)"]
     end
 ```
 
@@ -60,6 +63,11 @@ flowchart LR
 | `src/auto_clipper/qc.py` | Post-render QC: mastering 2-pass linear EBU R128 loudnorm (`-14 LUFS`, `-1.0 dBTP`, `-c:v copy`), generator PNG *Filmstrip + Waveform RMS + Silence Gaps*, dan *phrase-level transcript packer*. |
 | `src/auto_clipper/styling.py` | Generator filter layout 9:16 & 1:1, bundled studio fonts (`assets/fonts/`), ASS Hook Banner & Karaoke (anti-overflow + anti-flash ≥0.35 dtk), rounded PIL pill banner, color grade/HDR, tight jump-cuts, dynamic punch-in zoom, cold-open concat, progress bar, watermark teks/logo, serta audio mixing (Voice/Voiceover Ducking/BGM/SFX + 30ms fades). |
 | `src/auto_clipper/editorial.py` | Mode Editorial Transformatif (IG Reels Originality): generator naskah komentar *Invisible Host* (manifest-first), sintesis suara **Gemini 3.8 TTS (`v1beta`)**, pemilih jendela *Cold-Open Teaser* klimaks, dan audit skor kesiapan transformatif (`0–100`). |
+| `src/auto_clipper/story.py` | Mode **Narrated Breakdown / Multi-Clip Story**: menyusun 2–5 klip terpilih menjadi satu video storytelling utuh (`breakdown`, `top_moments`, `recap`) dengan intro host, jembatan narasi ber-pill banner + ducking, cuplikan bukti ber-karaoke, outro CTA, dan single master pass (BGM, SFX, progress bar, badge, watermark, `-14 LUFS`). |
+| `src/auto_clipper/subtitles.py` | Editor subtitle manual per klip (`extract_clip_segments`, `resync_segment_words` proporsional untuk karaoke, `apply_edited_rows_to_segments`), loader otomatis (`prepare_clip_subtitles`), dan exporter `.srt`. |
+| `src/auto_clipper/nle_export.py` | Exporter timeline NLE multi-format: **Adobe Premiere Pro (`_Premiere.xml` xmeml v4 linked V1+A1/A2)**, **DaVinci Resolve / FCPX (`.fcpxml` v1.10)**, `.srt` gabungan timeline, dan `.srt` per klip (`00:00:00,000`). |
+| `src/auto_clipper/profiles.py` | Manajemen **Settings Profiles** (`StudioProfile`) dengan simpan/muat/hapus serta Import/Export JSON di `data/profiles/`. |
+| `src/auto_clipper/diagnostics.py` | Telemetri hardware bebas-rahasia, updater 1-klik `yt-dlp` (fix HTTP 403), dan isolasi subfolder render ulang (`YYMMDD - Judul / Render 2`). |
 | `src/auto_clipper/social.py` | Generator caption siap upload (YouTube Shorts, TikTok, IG & FB Reels) + Mode Aman Moderasi + sidecar `.caption.txt`. |
 | `src/auto_clipper/cutter.py` | Eksekutor FFmpeg *accurate seeking*, multi-input audio/video mixing, `-14 LUFS`, dan `concat_clips_to_compilation()` untuk mode `merged`. |
 | `src/auto_clipper/packaging.py` | Pembungkus batch download `.ZIP` (seluruh MP4 + `.caption.txt` + video kompilasi). |

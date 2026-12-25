@@ -14,9 +14,13 @@ LLMProvider = Literal["gemini", "openrouter", "openai_compatible", "ollama"]
 HardwareEncoderChoice = Literal["auto", "nvenc", "qsv", "amf", "cpu"]
 LayoutMode = Literal[
     "original",
+    "auto_ai",
     "vertical_crop",
     "vertical_blur",
     "vertical_split",
+    "vertical_dual_split",
+    "portrait_crop",
+    "portrait_blur",
     "square_crop",
     "square_blur",
 ]
@@ -29,21 +33,35 @@ FacecamPosition = Literal[
     "bottom_left",
     "bottom_right",
 ]
-CaptionStyle = Literal["none", "hormozi", "mrbeast", "neon", "clean"]
-SubtitleSource = Literal["gemini_audio", "whisper", "captions"]
+CaptionStyle = Literal[
+    "none",
+    "hormozi",
+    "youtube_yellow",
+    "mrbeast",
+    "box_red",
+    "box_yellow",
+    "neon",
+    "clean",
+    "minimal_white",
+    "editorial_warm",
+    "arcade_retro",
+]
+SubtitleSource = Literal["gemini_audio", "groq_whisper", "whisper", "captions"]
 SubtitleTranslationMode = Literal["none", "bilingual_en", "translate_en"]
+SubtitleTargetLanguage = Literal["en", "id", "ja", "ko", "zh", "es", "fr", "ar"]
 CaptionLanguage = Literal["auto", "en", "id"]
 TextCaseMode = Literal["theme", "uppercase", "original", "title"]
 HookDurationMode = Literal["timed", "entire"]
 HookTextSource = Literal["title", "hook_line"]
-HookBannerStyle = Literal["dark_box", "white_pill", "yellow_pill", "black_pill"]
+HookBannerStyle = Literal["dark_box", "white_pill", "yellow_pill", "black_pill", "red_gradient"]
 EditorialIntroMode = Literal["cold_open", "overlay_duck"]
 VoiceoverSource = Literal["none", "ai_tts", "custom_file"]
 TTSVoiceName = Literal["Puck", "Kore", "Charon", "Fenrir", "Aoede", "Zephyr"]
 ColorGradePreset = Literal["none", "auto", "subtle", "neutral_punch", "warm_cinematic"]
 WatermarkType = Literal["text", "image"]
 WatermarkPosition = Literal["top_left", "top_right", "bottom_left", "bottom_right", "center"]
-RenderMode = Literal["separate", "merged"]
+RenderMode = Literal["separate", "merged", "narrated_story"]
+StoryStyle = Literal["breakdown", "top_moments", "recap"]
 
 
 def format_timestamp(seconds: float) -> str:
@@ -272,6 +290,12 @@ class ClipCandidate(BaseModel):
         default=None,
         description="Optional original narrator commentary for Transformative Editorial Mode.",
     )
+    subtitle_override: list[TranscriptSegment] | None = Field(
+        default=None,
+        description=(
+            "Optional user-edited or rendered per-clip transcript segments for zero-token re-burn."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_bounds(self) -> ClipCandidate:
@@ -325,6 +349,53 @@ class ClipSelectionResponse(BaseModel):
     clips: list[ClipCandidate] = Field(default_factory=list)
 
 
+class StoryBeat(BaseModel):
+    """A single narrated clip beat inside a multi-clip `StoryScript`."""
+
+    candidate_index: int = Field(..., ge=0, description="0-based index into manifest.candidates.")
+    chapter_label: str = Field(
+        ...,
+        description="Short pill label, e.g. '#1 · Uji Nyali Bintang Enam' or 'Part 1: The Setup'.",
+    )
+    narration_script: str = Field(
+        ...,
+        description="Host voiceover bridge introducing this beat (8-16 words, spoken cleanly).",
+    )
+    evidence_seconds: float = Field(default=9.0, ge=3.0, le=30.0)
+
+
+class StoryScript(BaseModel):
+    """Manifest-first script turning 2-5 short clips into one cohesive narrated story video."""
+
+    style: StoryStyle = "breakdown"
+    language: CaptionLanguage = "auto"
+    story_title: str = Field(
+        ...,
+        description="Punchy story headline for Opening Pill Banner (<= 65 chars).",
+    )
+    context_badge: str = Field(
+        default="STORY BREAKDOWN",
+        description="2-3 uppercase words for top-left editorial badge.",
+    )
+    opening_hook: str = Field(
+        ...,
+        description="Spoken host intro framing the whole multi-clip story (10-18 words).",
+    )
+    beats: list[StoryBeat] = Field(default_factory=list)
+    closing_outro: str = Field(
+        ...,
+        description="Spoken host closing wrap-up / debate question (8-15 words).",
+    )
+    outro_cta: str = Field(
+        default="",
+        description="Short closing pill banner CTA (<= 55 chars).",
+    )
+    delivery_style: str = Field(
+        default="energetic, storytelling short-form narrator with crisp pacing"
+    )
+    social_caption: SocialCaptionPack | None = None
+
+
 class ClipManifest(BaseModel):
     """Reviewable Stage 1 artifact decoupled from heavy FFmpeg rendering."""
 
@@ -332,6 +403,7 @@ class ClipManifest(BaseModel):
     transcript_path: Path
     moment_mix: MomentMix = "balanced"
     candidates: list[ClipCandidate] = Field(default_factory=list)
+    story_script: StoryScript | None = None
 
 
 class RenderOptions(BaseModel):
@@ -344,6 +416,7 @@ class RenderOptions(BaseModel):
     caption_style: CaptionStyle = "none"
     subtitle_source: SubtitleSource = "whisper"
     subtitle_translation: SubtitleTranslationMode = "none"
+    subtitle_target_language: SubtitleTargetLanguage = "en"
     caption_font: str = ""
     caption_font_size: int | None = Field(default=None, ge=20, le=160)
     text_case: TextCaseMode = "theme"
@@ -368,6 +441,9 @@ class RenderOptions(BaseModel):
     watermark_position: WatermarkPosition = "top_right"
     watermark_opacity: float = Field(default=0.75, ge=0.05, le=1.0)
     watermark_scale_percent: float = Field(default=16.0, ge=5.0, le=50.0)
+    # Creator Attribution (YouTube Source Badge)
+    show_source_badge: bool = False
+    source_badge_text: str = ""
     # Audio mixing (voice volume, BGM, opening hook SFX)
     original_audio_volume: float = Field(default=1.0, ge=0.0, le=2.5)
     bgm_enabled: bool = False
@@ -408,6 +484,11 @@ class RenderOptions(BaseModel):
     hardware_encoder: HardwareEncoderChoice = "auto"
     render_mode: RenderMode = "separate"
     compilation_title: str = ""
+    story_style: StoryStyle = "breakdown"
+    story_clip_max_seconds: float = Field(default=9.0, ge=4.0, le=25.0)
+    story_enable_tts: bool = True
+    story_keep_separate_clips: bool = False
+    isolate_render_subfolders: bool = False
     allow_full_video_fallback: bool = False
 
 
@@ -441,6 +522,8 @@ class PipelineResult(BaseModel):
     clips: list[RenderedClip] = Field(default_factory=list)
     failed_clips: list[FailedClipRender] = Field(default_factory=list)
     compilation_path: Path | None = None
+    story_path: Path | None = None
+    story_duration_seconds: float | None = None
     zip_path: Path | None = None
 
 

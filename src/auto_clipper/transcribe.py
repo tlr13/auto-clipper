@@ -138,6 +138,165 @@ def transcribe_clip_slice(
     return Transcript(language=detected_lang, segments=segments)
 
 
+def transcribe_with_groq_whisper(
+    media_path: Path,
+    settings: Settings,
+    *,
+    start_seconds: float | None = None,
+    end_seconds: float | None = None,
+    time_offset_seconds: float = 0.0,
+    chunk_seconds: float = 1200.0,
+    ffmpeg_bin: str | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> Transcript:
+    """Transcribe media or slice via Groq Cloud Whisper (`whisper-large-v3-turbo`).
+
+    Compresses audio to 16 kHz mono 32 kbps MP3 chunks (~4.8 MB / 20 min) so requests stay
+    comfortably under Groq's 25 MB upload limit.
+    """
+    import requests
+
+    api_key = settings.groq_api_key.strip()
+    if not api_key:
+        raise ValueError("GROQ_API_KEY belum diisi.")
+    if not media_path.is_file():
+        raise FileNotFoundError(f"Media file not found for Groq Whisper: {media_path}")
+    ffmpeg_exe = ffmpeg_bin or settings.resolve_ffmpeg_bin()
+    if not ffmpeg_exe:
+        raise RuntimeError("FFmpeg diperlukan untuk mengompresi audio ke Groq Whisper.")
+
+    settings.temp_dir.mkdir(parents=True, exist_ok=True)
+    probe_dur = 0.0
+    if start_seconds is not None and end_seconds is not None:
+        total_span = max(0.2, end_seconds - start_seconds)
+        base_start = max(0.0, start_seconds)
+    else:
+        ffprobe_exe = settings.resolve_ffprobe_bin()
+        if ffprobe_exe:
+            try:
+                out = subprocess.check_output(
+                    [
+                        ffprobe_exe,
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "format=duration",
+                        "-of",
+                        "default=noprint_wrappers=1:nokey=1",
+                        str(media_path),
+                    ],
+                    text=True,
+                    timeout=15,
+                ).strip()
+                probe_dur = float(out)
+            except Exception:
+                probe_dur = 0.0
+        base_start = max(0.0, start_seconds or 0.0)
+        total_span = max(0.2, (end_seconds - base_start) if end_seconds else probe_dur)
+
+    ranges: list[tuple[float, float | None]] = []
+    if total_span > chunk_seconds and probe_dur > 0.0:
+        cur = base_start
+        stop = base_start + total_span
+        while cur < stop - 0.1:
+            span = min(chunk_seconds, stop - cur)
+            ranges.append((cur, span))
+            cur += span
+    else:
+        span_opt = (end_seconds - base_start) if (end_seconds is not None) else None
+        ranges.append((base_start, span_opt))
+
+    model_name = settings.groq_whisper_model or "whisper-large-v3-turbo"
+    all_segments: list[TranscriptSegment] = []
+    detected_lang = "auto"
+
+    for idx, (c_start, c_dur) in enumerate(ranges, start=1):
+        mp3_path = settings.temp_dir / f"{media_path.stem}_groq_c{idx:02d}.mp3"
+        try:
+            cmd = [ffmpeg_exe, "-y", "-hide_banner", "-loglevel", "error"]
+            if c_start > 0.0:
+                cmd.extend(["-ss", f"{c_start:.3f}"])
+            cmd.extend(["-i", str(media_path)])
+            if c_dur is not None:
+                cmd.extend(["-t", f"{c_dur:.3f}"])
+            cmd.extend(
+                [
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    "32k",
+                    str(mp3_path),
+                ]
+            )
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=180)
+            if res.returncode != 0 or not mp3_path.is_file():
+                raise RuntimeError("Gagal mengompresi audio MP3 untuk Groq Whisper.")
+
+            _notify(
+                progress_callback,
+                f"Groq Cloud Whisper (`{model_name}`) bagian {idx}/{len(ranges)}...",
+            )
+            with mp3_path.open("rb") as fh:
+                resp = requests.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    data=[
+                        ("model", model_name),
+                        ("response_format", "verbose_json"),
+                        ("timestamp_granularities[]", "word"),
+                        ("timestamp_granularities[]", "segment"),
+                    ],
+                    files={"file": (mp3_path.name, fh, "audio/mpeg")},
+                    timeout=120,
+                )
+            if resp.status_code != 200:
+                raise RuntimeError(f"Groq Whisper HTTP {resp.status_code}: {resp.text[:240]}")
+            payload = resp.json()
+            if payload.get("language") and detected_lang == "auto":
+                detected_lang = str(payload["language"])
+
+            chunk_shift = time_offset_seconds + (c_start - base_start)
+            raw_words = [
+                WordTimestamp(
+                    start=round(max(0.0, chunk_shift + float(w.get("start", 0.0))), 3),
+                    end=round(
+                        max(
+                            chunk_shift + float(w.get("start", 0.0)) + 0.02,
+                            chunk_shift + float(w.get("end", 0.0)),
+                        ),
+                        3,
+                    ),
+                    word=str(w.get("word") or "").strip(),
+                )
+                for w in (payload.get("words") or [])
+                if str(w.get("word") or "").strip()
+            ]
+
+            for seg in payload.get("segments") or []:
+                txt = str(seg.get("text") or "").strip()
+                if not txt:
+                    continue
+                s_abs = round(max(0.0, chunk_shift + float(seg.get("start", 0.0))), 3)
+                e_abs = round(max(s_abs + 0.05, chunk_shift + float(seg.get("end", 0.0))), 3)
+                seg_words = [w for w in raw_words if w.end > s_abs and w.start < e_abs]
+                all_segments.append(
+                    TranscriptSegment(start=s_abs, end=e_abs, text=txt, words=seg_words)
+                )
+        finally:
+            if mp3_path.exists():
+                try:
+                    mp3_path.unlink()
+                except OSError:
+                    pass
+
+    return Transcript(language=detected_lang, segments=all_segments)
+
+
 def _notify(cb: ProgressCallback | None, message: str) -> None:
     if cb is not None:
         cb(message)

@@ -93,6 +93,10 @@ TRANSLATIONS: dict[str, dict[UILanguage, str]] = {
         "id": "🎞️ Video Kompilasi Gabungan (Merged Highlight)",
         "en": "🎞️ Merged Compilation Highlight Video",
     },
+    "story_header": {
+        "id": "🎬 Video Narrated Breakdown / Multi-Clip Story",
+        "en": "🎬 Narrated Breakdown / Multi-Clip Story Video",
+    },
 }
 
 

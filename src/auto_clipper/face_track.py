@@ -4,9 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 MIN_FACE_WIDTH_RATIO = 0.04
+
+
+@dataclass(frozen=True)
+class SceneFramingDecision:
+    """Smart `AUTO AI` framing decision derived from YuNet/Haar face detections."""
+
+    mode: Literal["single_face", "dual_split", "blur_fill"]
+    crop_x_expr: str | None = None
+    top_crop_expr: str | None = None
+    bottom_crop_expr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -342,3 +352,105 @@ def detect_facecam_region(
         cap.release()
 
     return compute_facecam_box_from_detections(detections)
+
+
+def _speaker_split_crop(cx: float, *, half_w: float = 0.50) -> str:
+    """Build a horizontal speaker crop expression centered at normalized `cx`."""
+    safe_x = max(0.0, min(1.0 - half_w, cx - half_w / 2.0))
+    return f"crop=iw*{half_w:.4f}:ih:iw*{safe_x:.4f}:0"
+
+
+def decide_framing_from_frame_faces(
+    frame_faces: list[list[FaceDetection]],
+    frame_times: list[float],
+    *,
+    dual_min_sep: float = 0.22,
+    dual_ratio_threshold: float = 0.35,
+    single_ratio_threshold: float = 0.25,
+) -> SceneFramingDecision:
+    """Classify a clip into `dual_split`, `single_face`, or `blur_fill` from face detections."""
+    total_frames = max(1, len(frame_faces))
+    dual_left: list[float] = []
+    dual_right: list[float] = []
+    primary_samples: list[tuple[float, float]] = []
+    prev_cx: float | None = None
+
+    for faces, t_rel in zip(frame_faces, frame_times, strict=False):
+        if not faces:
+            continue
+        if len(faces) >= 2:
+            ordered = sorted(faces, key=lambda f: f.cx)
+            left_f, right_f = ordered[0], ordered[-1]
+            if (right_f.cx - left_f.cx) >= dual_min_sep:
+                dual_left.append(left_f.cx)
+                dual_right.append(right_f.cx)
+        primary = _pick_primary_face(faces, prev_cx)
+        prev_cx = primary.cx
+        primary_samples.append((t_rel, primary.cx))
+
+    if (len(dual_left) / total_frames) >= dual_ratio_threshold and len(dual_left) >= 2:
+        med_left = sorted(dual_left)[len(dual_left) // 2]
+        med_right = sorted(dual_right)[len(dual_right) // 2]
+        return SceneFramingDecision(
+            mode="dual_split",
+            top_crop_expr=_speaker_split_crop(med_left, half_w=0.48),
+            bottom_crop_expr=_speaker_split_crop(med_right, half_w=0.48),
+        )
+
+    if (len(primary_samples) / total_frames) >= single_ratio_threshold and primary_samples:
+        keyframes = smooth_track_points(primary_samples)
+        return SceneFramingDecision(
+            mode="single_face",
+            crop_x_expr=build_dynamic_crop_x_expr(keyframes),
+        )
+
+    return SceneFramingDecision(mode="blur_fill")
+
+
+def classify_clip_framing(
+    video_path: Path,
+    start_seconds: float,
+    end_seconds: float,
+    *,
+    yunet_model_path: Path | None = None,
+    max_samples: int = 20,
+) -> SceneFramingDecision:
+    """Sample frames in `[start_seconds, end_seconds]` and return an `AUTO AI` framing decision."""
+    duration = end_seconds - start_seconds
+    if duration <= 0.2 or not video_path.is_file():
+        return SceneFramingDecision(mode="blur_fill")
+
+    try:
+        import cv2
+    except ImportError:
+        return SceneFramingDecision(mode="blur_fill")
+
+    detector = _build_face_detector(cv2, yunet_model_path)
+    if detector is None:
+        return SceneFramingDecision(mode="blur_fill")
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return SceneFramingDecision(mode="blur_fill")
+
+    frame_faces: list[list[FaceDetection]] = []
+    frame_times: list[float] = []
+    try:
+        count = max(4, min(max_samples, int(duration * 1.0) + 4))
+        step = duration / max(1, count - 1)
+        for idx in range(count):
+            t_rel = min(duration, idx * step)
+            cap.set(cv2.CAP_PROP_POS_MSEC, (start_seconds + t_rel) * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            fh, fw = frame.shape[:2]
+            if fw > 640:
+                scale = 640.0 / fw
+                frame = cv2.resize(frame, (640, max(1, int(fh * scale))))
+            frame_faces.append(detector(frame))
+            frame_times.append(t_rel)
+    finally:
+        cap.release()
+
+    return decide_framing_from_frame_faces(frame_faces, frame_times)

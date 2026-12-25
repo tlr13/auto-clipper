@@ -175,35 +175,46 @@ def build_analysis_prompt(
     min_duration_seconds: int = 15,
     max_duration_seconds: int = 60,
     max_clips: int = 5,
+    focus_prompt: str = "",
 ) -> str:
     """Build a multi-signal highlight discovery prompt."""
     sections: list[str] = [
         f"Select up to {max_clips} standalone viral highlight clips lasting between "
         f"{min_duration_seconds} and {max_duration_seconds} seconds.",
         _MOMENT_MIX_GUIDANCE.get(moment_mix, _MOMENT_MIX_GUIDANCE["balanced"]),
-        (
-            "Scoring rubric (1-10 each):\n"
-            "- hook_score: Strength of the first 3 seconds (curiosity, bold claim, emotion).\n"
-            "- retention_score: Tight pacing and clarity without rambling or dead setup.\n"
-            "- completeness_score: Clear beginning, payoff/insight, and clean ending sentence."
-        ),
-        (
-            "Rules:\n"
-            "1. Start immediately on a strong hook, never on filler or mid-sentence.\n"
-            "2. Anchor start_seconds and end_seconds directly to the numeric second timestamps "
-            "(e.g. 12.40s-16.80s) provided in the transcript.\n"
-            "3. Ensure end_seconds > start_seconds and every clip ends on a complete thought.\n"
-            "4. Write title, hook_line, and reason in the same language as the transcript.\n"
-            "5. Avoid first-person pronouns ('I', 'me', 'my', 'saya', 'aku') in `title`; "
-            "frame titles objectively or by the speaker's name/role.\n"
-            "6. Keep `title` and `hook_line` 100% platform-safe for TikTok/YouTube/Reels "
-            "automated moderation: avoid weapons/military/explosive/violence words ('tank', "
-            "'gun', 'bomb', 'explosion', 'kill', 'murder', 'blood', 'senjata', 'bom', 'bunuh'), "
-            "drugs/gambling/self-harm terms, profanity, and demeaning labels ('unhinged', "
-            "'psycho', 'idiot', 'sinting', 'goblok')—paraphrase safely into vivid, engaging "
-            "wording."
-        ),
     ]
+    cleaned_focus = focus_prompt.strip()
+    if cleaned_focus:
+        sections.append(
+            f"USER PRIORITY FOCUS: Strongly prioritize moments matching this request: "
+            f'"{cleaned_focus}".'
+        )
+    sections.extend(
+        [
+            (
+                "Scoring rubric (1-10 each):\n"
+                "- hook_score: Strength of the first 3 seconds (curiosity, bold claim, emotion).\n"
+                "- retention_score: Tight pacing and clarity without rambling or dead setup.\n"
+                "- completeness_score: Clear beginning, payoff/insight, and clean ending sentence."
+            ),
+            (
+                "Rules:\n"
+                "1. Start immediately on a strong hook, never on filler or mid-sentence.\n"
+                "2. Anchor start_seconds and end_seconds directly to the numeric second "
+                "timestamps (e.g. 12.40s-16.80s) provided in the transcript.\n"
+                "3. Ensure end_seconds > start_seconds and every clip ends on a complete thought.\n"
+                "4. Write title, hook_line, and reason in the same language as the transcript.\n"
+                "5. Avoid first-person pronouns ('I', 'me', 'my', 'saya', 'aku') in `title`; "
+                "frame titles objectively or by the speaker's name/role.\n"
+                "6. Keep `title` and `hook_line` 100% platform-safe for TikTok/YouTube/Reels "
+                "automated moderation: avoid weapons/military/explosive/violence words ('tank', "
+                "'gun', 'bomb', 'explosion', 'kill', 'murder', 'blood', 'senjata', 'bom', "
+                "'bunuh'), drugs/gambling/self-harm terms, profanity, and demeaning labels "
+                "('unhinged', 'psycho', 'idiot', 'sinting', 'goblok')—paraphrase safely into "
+                "vivid, engaging wording."
+            ),
+        ]
+    )
 
     if video_source is not None:
         sections.append(f"Video title: {video_source.title}")
@@ -261,6 +272,7 @@ def select_clips(
     max_clips: int | None = None,
     min_duration_seconds: int | None = None,
     max_duration_seconds: int | None = None,
+    focus_prompt: str = "",
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
     retry_delay_seconds: float = 2.0,
@@ -319,6 +331,7 @@ def select_clips(
             min_duration_seconds=min_dur,
             max_duration_seconds=max_dur,
             max_clips=target_max,
+            focus_prompt=focus_prompt,
         )
 
         clean_json, active_model = generate_structured_json(
@@ -369,6 +382,7 @@ def global_rank_clips(
     *,
     max_clips: int,
     moment_mix: MomentMix = "balanced",
+    focus_prompt: str = "",
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
     retry_delay_seconds: float = 2.0,
@@ -390,10 +404,16 @@ def global_rank_clips(
             f"Score: {clip.overall_score}/10 | Why: {clip.reason}"
         )
 
+    focus_line = (
+        f'- Priority focus requested by user: "{focus_prompt.strip()}".\n'
+        if focus_prompt.strip()
+        else ""
+    )
     prompt = (
         f"Pick up to {limit} clips from the candidates below that will perform best as "
         f"standalone short-form videos, ranked strongest first.\n"
         f"{_MOMENT_MIX_GUIDANCE.get(moment_mix, _MOMENT_MIX_GUIDANCE['balanced'])}\n"
+        f"{focus_line}"
         "- Prefer a punchy opening hook, one complete story/payoff, and clean ending.\n"
         "- Avoid selecting two clips that repeat the same point or reaction.\n"
         "- Drop clips that open on greetings/intros or end mid-thought.\n\n"
@@ -573,6 +593,7 @@ def refine_clips(
     min_duration_seconds: float,
     max_duration_seconds: float,
     moment_mix: MomentMix = "balanced",
+    focus_prompt: str = "",
     client: Any | None = None,
     progress_callback: ProgressCallback | None = None,
     retry_delay_seconds: float = 2.0,
@@ -585,6 +606,7 @@ def refine_clips(
         settings,
         max_clips=max_clips,
         moment_mix=moment_mix,
+        focus_prompt=focus_prompt,
         client=client,
         progress_callback=progress_callback,
         retry_delay_seconds=retry_delay_seconds,
@@ -601,6 +623,159 @@ def refine_clips(
     )
 
 
+_LOCAL_HOOK_WORDS = frozenset(
+    {
+        "wait",
+        "no",
+        "what",
+        "whoa",
+        "omg",
+        "bro",
+        "crazy",
+        "secret",
+        "never",
+        "always",
+        "stop",
+        "truth",
+        "mistake",
+        "why",
+        "how",
+        "tunggu",
+        "gila",
+        "parah",
+        "kenapa",
+        "rahasia",
+        "ternyata",
+        "serius",
+        "kaget",
+        "waduh",
+        "astaga",
+        "anjir",
+    }
+)
+
+
+def _window_iou(a_s: float, a_e: float, b_s: float, b_e: float) -> float:
+    inter = max(0.0, min(a_e, b_e) - max(a_s, b_s))
+    if inter <= 0.0:
+        return 0.0
+    union = max(0.001, (a_e - a_s) + (b_e - b_s) - inter)
+    return inter / union
+
+
+def select_clips_local_heuristic(
+    transcript: Transcript,
+    *,
+    video_source: VideoSource | None = None,
+    moment_mix: MomentMix = "balanced",
+    min_duration_seconds: int = 15,
+    max_duration_seconds: int = 60,
+    max_clips: int = 5,
+    focus_prompt: str = "",
+    progress_callback: ProgressCallback | None = None,
+) -> list[ClipCandidate]:
+    """Select highlight clips 100% locally (0 LLM tokens / no API key) via audio & text cues."""
+    if not transcript.segments:
+        return []
+
+    target_dur = min(float(max_duration_seconds), max(float(min_duration_seconds), 38.0))
+    focus_tokens = {
+        tok.lower().strip(".,!?\"'()[]")
+        for tok in focus_prompt.split()
+        if len(tok.strip(".,!?\"'()[]")) >= 3
+    }
+    excitement_peaks = video_source.excitement_peaks if video_source else []
+    heatmap_pts = video_source.heatmap if video_source else []
+    creator = (video_source.channel_name or "").strip() if video_source else ""
+
+    segs = transcript.segments
+    scored_windows: list[tuple[float, int, int, float, float, float]] = []
+    for i in range(len(segs)):
+        start_t = segs[i].start
+        j = i
+        while j + 1 < len(segs) and (segs[j].end - start_t) < target_dur:
+            if (segs[j + 1].end - start_t) > float(max_duration_seconds):
+                break
+            j += 1
+        end_t = segs[j].end
+        dur = end_t - start_t
+        if dur < float(min_duration_seconds) * 0.85 or dur > float(max_duration_seconds) + 2.0:
+            continue
+
+        joined = " ".join(s.text.strip() for s in segs[i : j + 1])
+        words_lc = [w.lower().strip(".,!?\"'()[]") for w in joined.split()]
+        exc_hits = [
+            p.score for p in excitement_peaks if p.end_time > start_t and p.start_time < end_t
+        ]
+        exc_score = max(exc_hits) if exc_hits else 0.0
+        hm_hits = [p.value for p in heatmap_pts if p.end_time > start_t and p.start_time < end_t]
+        hm_score = max(hm_hits) if hm_hits else 0.0
+
+        hook_hits = sum(1 for w in words_lc[:20] if w in _LOCAL_HOOK_WORDS)
+        punct_bonus = min(1.5, joined.count("!") * 0.4 + joined.count("?") * 0.35)
+        focus_hits = sum(1 for w in words_lc if w in focus_tokens) if focus_tokens else 0
+        density = min(1.0, len(words_lc) / max(10.0, dur * 2.5))
+
+        exc_w = 4.2 if moment_mix == "action" else (2.0 if moment_mix == "dialogue" else 3.2)
+        text_w = 1.6 if moment_mix == "dialogue" else 1.0
+        total = (
+            exc_score * exc_w
+            + hm_score * 3.0
+            + min(2.2, hook_hits * 0.45 + punct_bonus) * text_w
+            + min(3.0, focus_hits * 1.1)
+            + density
+        )
+        scored_windows.append((total, i, j, start_t, end_t, exc_score))
+
+    if not scored_windows:
+        return []
+
+    scored_windows.sort(key=lambda item: item[0], reverse=True)
+    chosen: list[ClipCandidate] = []
+    chosen_ranges: list[tuple[float, float]] = []
+
+    for total_score, i, _j, start_t, end_t, exc_score in scored_windows:
+        if any(_window_iou(start_t, end_t, cs, ce) >= 0.25 for cs, ce in chosen_ranges):
+            continue
+        opening = segs[i].text.strip()
+        short_words = opening.split()[:7]
+        raw_title = " ".join(short_words).strip(" ,;:-") or f"Momen #{len(chosen) + 1}"
+        if creator and creator.lower() not in raw_title.lower():
+            prefixed = f"{creator}: {raw_title}"
+            if len(prefixed) <= 58:
+                raw_title = prefixed
+        safe_title = sanitize_platform_safe_text(raw_title)[:54].strip()
+        safe_hook = sanitize_platform_safe_text(opening[:96].strip())
+        hook_s = max(5, min(10, int(round(5 + min(5.0, total_score * 0.7)))))
+        ret_s = max(5, min(9, int(round(5 + min(4.0, total_score * 0.55)))))
+        reasons: list[str] = ["Auto-Highlight Lokal (0 token)"]
+        if exc_score >= 0.4:
+            reasons.append(f"puncak energi audio ({exc_score:.2f})")
+        if focus_tokens:
+            reasons.append("cocok fokus kata kunci")
+        chosen.append(
+            ClipCandidate(
+                title=safe_title or f"Highlight #{len(chosen) + 1}",
+                hook_line=safe_hook,
+                start_seconds=round(start_t, 3),
+                end_seconds=round(end_t, 3),
+                reason=", ".join(reasons).capitalize() + ".",
+                hook_score=hook_s,
+                retention_score=ret_s,
+                completeness_score=7,
+            )
+        )
+        chosen_ranges.append((start_t, end_t))
+        if len(chosen) >= max_clips:
+            break
+
+    _notify(
+        progress_callback,
+        f"Auto-Highlight Lokal menemukan {len(chosen)} klip terbaik (0 token API).",
+    )
+    return chosen
+
+
 __all__ = [
     "EXTRA_FALLBACK_MODELS",
     "LLMClipItem",
@@ -614,4 +789,5 @@ __all__ = [
     "polish_clip_boundaries",
     "refine_clips",
     "select_clips",
+    "select_clips_local_heuristic",
 ]

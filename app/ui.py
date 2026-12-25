@@ -20,6 +20,11 @@ from auto_clipper.audio_assets import (
 )
 from auto_clipper.config import Settings
 from auto_clipper.cookies import clear_cookies, inspect_cookies_file, save_cookies
+from auto_clipper.diagnostics import (
+    collect_hardware_diagnostics,
+    format_diagnostics_report,
+    upgrade_ytdlp,
+)
 from auto_clipper.discover import DISCOVERY_PRESETS, discover_viral_videos
 from auto_clipper.editorial import (
     TTS_VOICE_CATALOG,
@@ -60,7 +65,11 @@ from auto_clipper.models import (
     PipelineResult,
     RenderMode,
     RenderOptions,
+    StoryBeat,
+    StoryScript,
+    StoryStyle,
     SubtitleSource,
+    SubtitleTargetLanguage,
     SubtitleTranslationMode,
     TextCaseMode,
     TTSVoiceName,
@@ -69,6 +78,7 @@ from auto_clipper.models import (
     WatermarkType,
     format_timestamp,
 )
+from auto_clipper.nle_export import build_nle_zip_bytes
 from auto_clipper.packaging import build_clips_zip_bytes
 from auto_clipper.pipeline import (
     discover_clips,
@@ -77,13 +87,28 @@ from auto_clipper.pipeline import (
     render_manifest,
     save_manifest,
 )
+from auto_clipper.profiles import (
+    delete_profile,
+    export_profile_json,
+    import_profile_json,
+    list_profiles,
+    load_profile,
+    save_profile,
+)
 from auto_clipper.qc import render_timeline_filmstrip
 from auto_clipper.social import (
     export_manifest_captions,
     generate_social_captions,
     sync_existing_caption_sidecars,
 )
+from auto_clipper.story import generate_story_script
 from auto_clipper.styling import STUDIO_FONTS
+from auto_clipper.subtitles import (
+    apply_edited_rows_to_segments,
+    prepare_clip_subtitles,
+    segments_to_editor_rows,
+)
+from auto_clipper.translate import TRANSLATION_LANGUAGE_NAMES
 
 st.set_page_config(
     page_title="Auto Clipper Studio",
@@ -122,11 +147,15 @@ MOMENT_MIX_LABELS: dict[MomentMix, str] = {
 }
 
 LAYOUT_LABELS: dict[LayoutMode, str] = {
-    "vertical_blur": "Vertikal 9:16 — Blurred Fill (Aman Podcast/Gameplay)",
+    "auto_ai": "🤖 AUTO AI — Smart Reframe (Single / Dual Speaker / Blur Fill)",
     "vertical_crop": "Vertikal 9:16 — Full Screen Crop (Support Face-Track)",
+    "vertical_blur": "Vertikal 9:16 — Blurred Fill (Aman Podcast/Gameplay)",
     "vertical_split": "Vertikal 9:16 — Split Facecam + Gameplay (Streamer)",
-    "square_blur": "Square 1:1 — Blurred Fill (Feed IG/FB)",
+    "vertical_dual_split": "Vertikal 9:16 — Dual Speaker Split (Podcast 2 Orang)",
+    "portrait_crop": "Portrait 4:5 — Full Crop (1080×1350 Feed IG)",
+    "portrait_blur": "Portrait 4:5 — Blurred Fill (1080×1350 Feed IG)",
     "square_crop": "Square 1:1 — Center/Face-Track Crop",
+    "square_blur": "Square 1:1 — Blurred Fill (Feed IG/FB)",
     "original": "Original 16:9 (Tanpa Crop)",
 }
 
@@ -141,23 +170,30 @@ FACECAM_LABELS: dict[FacecamPosition, str] = {
 }
 
 CAPTION_LABELS: dict[CaptionStyle, str] = {
-    "hormozi": "Hormozi (Kuning Aktif + Bold Besar)",
-    "mrbeast": "MrBeast (Hijau Aktif + Impact)",
-    "neon": "Neon (Cyan Glow)",
+    "hormozi": "Hormozi Pop (Kuning Aktif + Bold Besar)",
+    "youtube_yellow": "Anton YouTube Yellow (Bold Tegas)",
+    "mrbeast": "MrBeast Impact (Hijau Aktif)",
+    "box_red": "Box Highlight Red (Kotak Merah Viral)",
+    "box_yellow": "Box Highlight Yellow (Kotak Kuning Tegas)",
+    "neon": "Cyber Neon Glow (Cyan Aktif)",
     "clean": "Clean Modern (Emas Halus)",
+    "minimal_white": "Minimal Clean White (Inter Rapi)",
+    "editorial_warm": "Editorial Warm (Poppins Amber)",
+    "arcade_retro": "Retro Arcade (Bebas Magenta)",
     "none": "Tanpa Subtitle",
 }
 
 SUBTITLE_SOURCE_LABELS: dict[SubtitleSource, str] = {
     "gemini_audio": "Gemini Audio Multimodal (Terbaik Campur Bahasa + Bilingual — 1 req/klip)",
+    "groq_whisper": "Groq Cloud Whisper (whisper-large-v3-turbo — Sangat Cepat)",
     "whisper": "Whisper Per-Klip (Lokal 0 Token — Cocok 1 Bahasa)",
     "captions": "Transkrip / YouTube Captions (Instan, bisa delay di live stream)",
 }
 
 SUBTITLE_TRANSLATION_LABELS: dict[SubtitleTranslationMode, str] = {
-    "translate_en": "1 Baris English (Rekomendasi Akun Global / Campur Bahasa)",
+    "translate_en": "1 Baris Terjemahan (Rekomendasi Akun Global / Campur Bahasa)",
     "none": "Bahasa Asli Saja (Rekomendasi Akun Indonesia)",
-    "bilingual_en": "Bilingual 2 Baris (Asli + Terjemahan English di Bawah)",
+    "bilingual_en": "Bilingual 2 Baris (Asli + Terjemahan di Bawah)",
 }
 
 HOOK_TEXT_SOURCE_LABELS: dict[HookTextSource, str] = {
@@ -166,6 +202,7 @@ HOOK_TEXT_SOURCE_LABELS: dict[HookTextSource, str] = {
 }
 
 HOOK_BANNER_STYLE_LABELS: dict[HookBannerStyle, str] = {
+    "red_gradient": "🔴 Classic Red Pro · Gradasi Merah · Teks Putih",
     "white_pill": "⬜ Putih Bulat · Teks Hitam (Gaya Reels / TikTok)",
     "yellow_pill": "🟨 Kuning Bulat · Teks Hitam (Viral Highlight)",
     "black_pill": "⬛ Hitam Bulat · Teks Putih (Modern Pill)",
@@ -210,6 +247,12 @@ VOICEOVER_SOURCE_LABELS: dict[VoiceoverSource, str] = {
 EDITORIAL_INTRO_MODE_LABELS: dict[EditorialIntroMode, str] = {
     "cold_open": "⚡ Cold-Open Teaser Klimaks + Narator (Struktur Non-Linear — Terbaik)",
     "overlay_duck": "🎚️ Overlay di Awal Klip + Auto-Duck Audio Asli (Durasi Tetap)",
+}
+
+STORY_STYLE_LABELS: dict[StoryStyle, str] = {
+    "breakdown": "Breakdown / Analisis Kronologis (Setup → Eskalasi → Payoff)",
+    "top_moments": "Top Moments Countdown (#3 → #2 → #1 Klimaks)",
+    "recap": "Fast Stream Recap (Ringkas, Cepat, Mengalir)",
 }
 
 COLOR_GRADE_LABELS: dict[ColorGradePreset, str] = {
@@ -556,9 +599,35 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool,
             help="Membandingkan semua kandidat secara global lalu memoles awal/akhir kalimat "
             "agar tidak dimulai di kata sambung atau berhenti sebelum punchline.",
         )
+        st.checkbox(
+            "Mode Auto-Highlight Lokal (0 Token / Tanpa API Key)",
+            value=False,
+            help="Pilih momen terbaik secara lokal memakai lonjakan energi audio, heatmap "
+            "YouTube, dan kata kunci — 100% gratis tanpa memanggil LLM.",
+            key="sidebar_local_heuristic",
+        )
+        st.text_input(
+            "🎯 Fokus Momen AI (opsional)",
+            placeholder="Mis: debat panas, momen lucu, plot twist...",
+            help="Arahkan AI (atau mode lokal) memprioritaskan topik/reaksi tertentu.",
+            key="sidebar_focus_prompt",
+        )
 
         st.divider()
         st.subheader(t("speed_signals_header", lang))
+        groq_key_input = st.text_input(
+            "Groq API Key (Opsional — Cloud Whisper Cepat)",
+            value=base_settings.groq_api_key,
+            type="password",
+            help="Gratis di console.groq.com/keys untuk transkripsi whisper-large-v3-turbo cepat.",
+            key="sidebar_groq_api_key",
+        )
+        st.checkbox(
+            "Gunakan Groq Cloud Whisper (saat transkripsi)",
+            value=bool(base_settings.groq_api_key),
+            disabled=not bool(groq_key_input.strip()),
+            key="sidebar_use_groq_whisper",
+        )
         audio_first = st.checkbox(
             "Audio-First (Unduh audio saja dulu)",
             value=base_settings.audio_first_youtube,
@@ -657,6 +726,26 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool,
         else:
             st.caption("Belum ada manifest tersimpan di `data/manifests/`.")
 
+        with st.expander("🔧 Maintenance & Diagnostik", expanded=False):
+            if st.button(
+                "⬆️ Update yt-dlp (Fix HTTP 403)",
+                width="stretch",
+                key="btn_upgrade_ytdlp",
+            ):
+                with st.spinner("Memperbarui yt-dlp..."):
+                    ok_upd, msg_upd = upgrade_ytdlp()
+                if ok_upd:
+                    st.success(msg_upd)
+                else:
+                    st.error(msg_upd)
+            diag_info = collect_hardware_diagnostics(base_settings)
+            st.caption(
+                f"Encoder: `{diag_info['encoder']}` · yt-dlp: `{diag_info['yt_dlp']}` · "
+                f"CPU: `{diag_info['cpu_threads']}T`"
+            )
+            with st.popover("📋 Copy Diagnostics Report", width="stretch"):
+                st.code(format_diagnostics_report(diag_info), language="text")
+
     runtime_settings = replace(
         base_settings,
         llm_provider=llm_provider,
@@ -664,6 +753,7 @@ def _render_sidebar(base_settings: Settings) -> tuple[Settings, MomentMix, bool,
         openai_api_key=openai_api_key.strip(),
         openai_base_url=openai_base_url.strip(),
         openai_model=openai_model.strip(),
+        groq_api_key=groq_key_input.strip(),
         enable_multi_pass_refinement=enable_refinement,
         audio_first_youtube=audio_first,
         prefer_youtube_captions=prefer_yt_captions,
@@ -802,6 +892,12 @@ def _run_discovery(
                 settings,
                 moment_mix=moment_mix,
                 force_retranscribe=force_retranscribe,
+                focus_prompt=str(st.session_state.get("sidebar_focus_prompt") or ""),
+                use_local_heuristic=bool(st.session_state.get("sidebar_local_heuristic", False)),
+                use_groq_whisper=bool(
+                    st.session_state.get("sidebar_use_groq_whisper", False)
+                    and settings.groq_api_key
+                ),
                 progress_callback=_log,
             )
             total_s = time.perf_counter() - started
@@ -1228,11 +1324,268 @@ def _render_manual_clip_tab(settings: Settings, lang: UILanguage) -> None:
             )
 
 
+def _apply_pending_profile_to_state(opts: RenderOptions) -> None:
+    """Populate Streamlit widget keys safely before Studio widgets instantiate."""
+    st.session_state["studio_layout_mode"] = opts.layout
+    st.session_state["studio_face_track"] = opts.enable_face_tracking
+    st.session_state["studio_caption_style"] = opts.caption_style
+    st.session_state["studio_subtitle_source"] = opts.subtitle_source
+    st.session_state["studio_subtitle_translation"] = opts.subtitle_translation
+    st.session_state["studio_subtitle_target_lang"] = opts.subtitle_target_language
+    st.session_state["studio_hook_banner_style"] = opts.hook_banner_style
+    st.session_state["studio_show_source_badge"] = opts.show_source_badge
+    st.session_state["studio_source_badge_text"] = opts.source_badge_text
+    st.session_state["studio_isolate_subfolders"] = opts.isolate_render_subfolders
+    st.session_state["studio_transformative_mode"] = opts.transformative_mode
+    st.session_state["studio_vo_source"] = opts.voiceover_source
+    st.session_state["studio_dyn_zoom"] = opts.enable_dynamic_zoom
+    st.session_state["studio_progress_bar"] = opts.show_progress_bar
+    st.session_state["studio_editorial_badge"] = opts.show_editorial_badge
+    st.session_state["studio_dead_air_cut"] = opts.enable_dead_air_cut
+    st.session_state["studio_color_grade"] = opts.color_grade
+    st.session_state["studio_bgm_enabled"] = opts.bgm_enabled
+    st.session_state["studio_sfx_enabled"] = opts.hook_sfx_enabled
+    st.session_state["studio_render_mode"] = opts.render_mode
+    st.session_state["studio_story_enable_tts"] = opts.story_enable_tts
+    st.session_state["studio_auto_hdr"] = opts.auto_hdr_tonemap
+
+
+def _render_clip_subtitle_editor(
+    *,
+    manifest: ClipManifest,
+    manifest_path: Path | None,
+    candidate_index: int,
+    settings: Settings,
+    key_prefix: str,
+    allow_reburn: bool = False,
+    rendered_slot_idx: int | None = None,
+) -> None:
+    """Reusable inline Caption Editor with search, word resync, & optional 0-token re-burn."""
+    cand = manifest.candidates[candidate_index]
+    segs = cand.subtitle_override or []
+    header_lbl = (
+        f"✏️ Perbaiki Subtitle & Re-Burn Klip #{candidate_index + 1} (0 Token)"
+        if allow_reburn
+        else f"📝 Editor Subtitle Manual Klip #{candidate_index + 1} ({len(segs)} baris)"
+    )
+    with st.expander(header_lbl, expanded=False):
+        top_l, top_r = st.columns([2.2, 1.4])
+        with top_l:
+            search_q = st.text_input(
+                "🔍 Cari kata di subtitle",
+                placeholder="Ketik kata yang salah...",
+                key=f"{key_prefix}_sub_search",
+            )
+        with top_r:
+            st.write("")
+            load_btn_lbl = "🔄 Muat Ulang Subtitle" if segs else "✨ Muat Subtitle Klip"
+            if st.button(
+                load_btn_lbl,
+                key=f"{key_prefix}_btn_load_sub",
+                width="stretch",
+            ):
+                active_opts: RenderOptions = (
+                    st.session_state.get("last_render_options") or RenderOptions()
+                )
+                with st.status("Memuat subtitle klip...", expanded=True) as sub_box:
+                    try:
+                        fetched = prepare_clip_subtitles(
+                            manifest,
+                            candidate_index,
+                            settings,
+                            subtitle_source=st.session_state.get(
+                                "studio_subtitle_source", active_opts.subtitle_source
+                            ),
+                            translation_mode=st.session_state.get(
+                                "studio_subtitle_translation",
+                                active_opts.subtitle_translation,
+                            ),
+                            target_language=st.session_state.get(
+                                "studio_subtitle_target_lang",
+                                active_opts.subtitle_target_language,
+                            ),
+                            progress_callback=lambda msg: st.write(f"• {msg}"),
+                        )
+                        updated_cands = list(manifest.candidates)
+                        updated_cands[candidate_index] = cand.model_copy(
+                            update={"subtitle_override": fetched}
+                        )
+                        new_m = manifest.model_copy(update={"candidates": updated_cands})
+                        if manifest_path is not None:
+                            save_manifest(new_m, manifest_path)
+                        st.session_state["active_manifest"] = new_m
+                        st.session_state["manifest_ui_ver"] = (
+                            int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                        )
+                        sub_box.update(
+                            label=f"{len(fetched)} baris subtitle dimuat!",
+                            state="complete",
+                            expanded=False,
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        sub_box.update(label="Gagal memuat subtitle", state="error", expanded=True)
+                        st.error(str(exc))
+
+        if not segs:
+            st.caption(
+                "Belum ada subtitle tersimpan untuk klip ini. Klik **✨ Muat Subtitle Klip** "
+                "atau render klip sekali agar teks muncul di sini untuk diedit."
+            )
+            return
+
+        all_rows = segments_to_editor_rows(segs, clip_start=cand.start_seconds)
+        for r_i, row in enumerate(all_rows):
+            row["row_id"] = r_i
+        q_lc = search_q.strip().lower()
+        visible_rows = (
+            [
+                r
+                for r in all_rows
+                if q_lc in str(r["text"]).lower() or q_lc in str(r["translation"]).lower()
+            ]
+            if q_lc
+            else all_rows
+        )
+        if not visible_rows:
+            st.info(f"Tidak ada baris subtitle yang cocok dengan '{search_q}'.")
+            return
+
+        df_in = pd.DataFrame(visible_rows)[
+            ["row_id", "start_rel", "end_rel", "text", "translation"]
+        ]
+        edited_df = st.data_editor(
+            df_in,
+            hide_index=True,
+            num_rows="fixed" if q_lc else "dynamic",
+            width="stretch",
+            column_config={
+                "row_id": st.column_config.NumberColumn("#", disabled=True, width="small"),
+                "start_rel": st.column_config.NumberColumn(
+                    "Mulai (dtk)", min_value=0.0, step=0.1, format="%.2f"
+                ),
+                "end_rel": st.column_config.NumberColumn(
+                    "Selesai (dtk)", min_value=0.05, step=0.1, format="%.2f"
+                ),
+                "text": st.column_config.TextColumn("Teks Subtitle", width="large"),
+                "translation": st.column_config.TextColumn("Terjemahan", width="medium"),
+            },
+            key=f"{key_prefix}_sub_editor",
+        )
+
+        def _collect_merged_segments():
+            edited_list = edited_df.to_dict(orient="records")
+            if q_lc:
+                merged = list(all_rows)
+                by_id = {int(r["row_id"]): r for r in edited_list if r.get("row_id") is not None}
+                for idx_m, orig_r in enumerate(merged):
+                    rid = int(orig_r["row_id"])
+                    if rid in by_id:
+                        merged[idx_m] = by_id[rid]
+                return apply_edited_rows_to_segments(segs, merged, clip_start=cand.start_seconds)
+            return apply_edited_rows_to_segments(segs, edited_list, clip_start=cand.start_seconds)
+
+        if allow_reburn:
+            act_l, act_r = st.columns([1, 1.8])
+        else:
+            act_l, act_r = st.columns([1.8, 1])
+
+        with act_l:
+            if st.button(
+                "💾 Simpan Subtitle Editan (0 Token)",
+                key=f"{key_prefix}_btn_save_sub",
+                width="stretch",
+            ):
+                new_segs = _collect_merged_segments()
+                updated_cands = list(manifest.candidates)
+                updated_cands[candidate_index] = cand.model_copy(
+                    update={"subtitle_override": new_segs}
+                )
+                new_m = manifest.model_copy(update={"candidates": updated_cands})
+                if manifest_path is not None:
+                    save_manifest(new_m, manifest_path)
+                st.session_state["active_manifest"] = new_m
+                st.session_state["manifest_ui_ver"] = (
+                    int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                )
+                st.success(f"{len(new_segs)} baris subtitle tersimpan (dipakai saat Render).")
+                st.rerun()
+
+        if allow_reburn:
+            with act_r:
+                if st.button(
+                    "🔄 Simpan & Re-Burn Klip Ini (0 Token)",
+                    type="primary",
+                    key=f"{key_prefix}_btn_reburn_sub",
+                    width="stretch",
+                ):
+                    new_segs = _collect_merged_segments()
+                    updated_cands = list(manifest.candidates)
+                    updated_cands[candidate_index] = cand.model_copy(
+                        update={"subtitle_override": new_segs}
+                    )
+                    new_m = manifest.model_copy(update={"candidates": updated_cands})
+                    if manifest_path is not None:
+                        save_manifest(new_m, manifest_path)
+                    st.session_state["active_manifest"] = new_m
+                    retry_opts: RenderOptions = (
+                        st.session_state.get("last_render_options") or RenderOptions()
+                    )
+                    with st.status(
+                        f"Re-burn klip #{candidate_index + 1} dengan subtitle editan...",
+                        expanded=True,
+                    ) as rb_box:
+                        try:
+                            re_res = render_manifest(
+                                new_m,
+                                settings,
+                                manifest_path=manifest_path,
+                                render_options=retry_opts,
+                                clip_indices=[candidate_index],
+                                continue_on_error=False,
+                                progress_callback=lambda msg: st.write(f"• {msg}"),
+                            )
+                            cur_res: PipelineResult | None = st.session_state.get("render_result")
+                            if cur_res is not None and re_res.clips:
+                                new_rc = re_res.clips[0]
+                                new_list = list(cur_res.clips)
+                                if (
+                                    rendered_slot_idx is not None
+                                    and 0 <= rendered_slot_idx < len(new_list)
+                                ):
+                                    new_list[rendered_slot_idx] = new_rc
+                                else:
+                                    replaced = False
+                                    for i_c, item_c in enumerate(new_list):
+                                        if item_c.candidate_index == candidate_index:
+                                            new_list[i_c] = new_rc
+                                            replaced = True
+                                            break
+                                    if not replaced:
+                                        new_list.append(new_rc)
+                                st.session_state["render_result"] = cur_res.model_copy(
+                                    update={"clips": new_list, "manifest": re_res.manifest or new_m}
+                                )
+                            st.session_state["manifest_ui_ver"] = (
+                                int(st.session_state.get("manifest_ui_ver", 0)) + 1
+                            )
+                            rb_box.update(
+                                label="Re-burn selesai! Subtitle video sudah diperbarui.",
+                                state="complete",
+                                expanded=False,
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            rb_box.update(label="Re-burn gagal", state="error", expanded=True)
+                            st.error(str(exc))
+
+
 def _render_studio_panel(
     settings: Settings,
     lang: UILanguage,
     *,
     sample_candidate: ClipCandidate | None = None,
+    source_channel_name: str = "",
 ) -> RenderOptions:
     """Render the 5-tab Studio configuration panel and return a typed `RenderOptions`."""
     if not st.session_state.get("audio_assets_ready"):
@@ -1242,11 +1595,95 @@ def _render_studio_panel(
         )
         st.session_state["audio_assets_ready"] = True
 
+    pending_prof: RenderOptions | None = st.session_state.pop("pending_profile_options", None)
+    if pending_prof is not None:
+        _apply_pending_profile_to_state(pending_prof)
+
     defaults = load_studio_defaults(settings.studio_defaults_path)
     bgm_catalog = list_available_bgm(settings.audio_dir, settings.uploads_dir)
     sfx_catalog = list_available_sfx(settings.audio_dir, settings.uploads_dir)
+    saved_profiles = list_profiles(settings.profiles_dir)
 
     with st.expander(t("studio_expander", lang), expanded=True):
+        with st.container(border=True):
+            pf_c1, pf_c2, pf_c3, pf_c4 = st.columns([2.1, 1.0, 1.8, 1.2])
+            with pf_c1:
+                prof_names = [n for n, _p in saved_profiles]
+                prof_map = {n: p for n, p in saved_profiles}
+                sel_prof = st.selectbox(
+                    "Profil Pengaturan Studio",
+                    options=prof_names if prof_names else ["(Belum ada profil)"],
+                    disabled=not prof_names,
+                    label_visibility="collapsed",
+                    key="studio_profile_select",
+                )
+            with pf_c2:
+                if st.button(
+                    "📂 Terapkan",
+                    disabled=not prof_names,
+                    width="stretch",
+                    key="btn_apply_profile",
+                ):
+                    loaded = load_profile(prof_map[sel_prof])
+                    st.session_state["pending_profile_options"] = loaded.options
+                    st.success(f"Profil '{loaded.name}' diterapkan.")
+                    st.rerun()
+            with pf_c3:
+                new_prof_name = st.text_input(
+                    "Nama Profil Baru",
+                    placeholder="Simpan profil (mis: IG Reels Speed)",
+                    label_visibility="collapsed",
+                    key="studio_new_profile_name",
+                )
+            with pf_c4:
+                save_prof_clicked = st.button(
+                    "💾 Simpan Profil",
+                    disabled=not new_prof_name.strip(),
+                    width="stretch",
+                    key="btn_save_profile",
+                )
+            pf_x1, pf_x2, pf_x3 = st.columns([1.2, 1.8, 2.0])
+            with pf_x1:
+                if st.button(
+                    "🗑️ Hapus Profil",
+                    disabled=not prof_names,
+                    width="stretch",
+                    key="btn_delete_profile",
+                ):
+                    delete_profile(prof_map[sel_prof])
+                    st.rerun()
+            with pf_x2:
+                if prof_names:
+                    cur_prof = load_profile(prof_map[sel_prof])
+                    st.download_button(
+                        "📥 Export JSON",
+                        data=export_profile_json(cur_prof).encode("utf-8"),
+                        file_name=f"{prof_map[sel_prof].name}",
+                        mime="application/json",
+                        width="stretch",
+                        key="btn_export_profile",
+                    )
+            with pf_x3:
+                imp_file = st.file_uploader(
+                    "Import Profil JSON",
+                    type=["json"],
+                    label_visibility="collapsed",
+                    key="studio_import_profile_json",
+                )
+                if imp_file is not None and st.button(
+                    "📤 Import JSON", key="btn_do_import_profile"
+                ):
+                    try:
+                        imp_prof, _ = import_profile_json(
+                            imp_file.getvalue().decode("utf-8"),
+                            settings.profiles_dir,
+                        )
+                        st.session_state["pending_profile_options"] = imp_prof.options
+                        st.success(f"Profil '{imp_prof.name}' diimpor!")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"JSON profil tidak valid: {exc}")
+
         active_pills: list[str] = []
         if defaults.show_opening_hook:
             active_pills.append("Hook Banner Besar")
@@ -1275,14 +1712,20 @@ def _render_studio_panel(
                 layout_mode: LayoutMode = st.selectbox(
                     "Layout & Rasio Output",
                     options=[
+                        "auto_ai",
                         "vertical_crop",
                         "vertical_blur",
                         "vertical_split",
+                        "vertical_dual_split",
+                        "portrait_crop",
+                        "portrait_blur",
                         "square_crop",
                         "square_blur",
                         "original",
                     ],
+                    index=1,
                     format_func=lambda m: LAYOUT_LABELS[m],
+                    key="studio_layout_mode",
                 )
                 facecam_pos: FacecamPosition = "auto"
                 if layout_mode == "vertical_split":
@@ -1303,18 +1746,23 @@ def _render_studio_panel(
                 enable_face_track = st.checkbox(
                     "Dynamic Auto Face-Tracking (YuNet ONNX)",
                     value=settings.enable_face_tracking
-                    and layout_mode in {"vertical_crop", "square_crop"},
-                    disabled=layout_mode not in {"vertical_crop", "square_crop"},
+                    and layout_mode in {"vertical_crop", "portrait_crop", "square_crop"},
+                    disabled=layout_mode not in {"vertical_crop", "portrait_crop", "square_crop"},
                     help="Melacak wajah pembicara secara otomatis dan menggeser crop mengikuti "
                     "pembicara aktif (ideal untuk podcast & talking head).",
+                    key="studio_face_track",
                 )
                 use_manual_crop_x = st.checkbox(
                     "Override posisi crop horizontal manual",
                     value=False,
-                    disabled=layout_mode not in {"vertical_crop", "square_crop"},
+                    disabled=layout_mode not in {"vertical_crop", "portrait_crop", "square_crop"},
                 )
                 crop_x_pct: float | None = None
-                if use_manual_crop_x and layout_mode in {"vertical_crop", "square_crop"}:
+                if use_manual_crop_x and layout_mode in {
+                    "vertical_crop",
+                    "portrait_crop",
+                    "square_crop",
+                }:
                     crop_x_pct = float(
                         st.slider("Posisi Crop Horizontal (%)", 0, 100, 50, step=1)
                     )
@@ -1350,30 +1798,54 @@ def _render_studio_panel(
             tc1, tc2, tc3 = st.columns(3)
             with tc1:
                 caption_style: CaptionStyle = st.selectbox(
-                    "Tema Subtitle Karaoke",
-                    options=["hormozi", "mrbeast", "neon", "clean", "none"],
+                    "Tema Subtitle Karaoke (10 Preset)",
+                    options=[
+                        "hormozi",
+                        "youtube_yellow",
+                        "mrbeast",
+                        "box_red",
+                        "box_yellow",
+                        "neon",
+                        "clean",
+                        "minimal_white",
+                        "editorial_warm",
+                        "arcade_retro",
+                        "none",
+                    ],
                     format_func=lambda c: CAPTION_LABELS[c],
+                    key="studio_caption_style",
                 )
                 subtitle_source: SubtitleSource = st.selectbox(
                     "Sumber Timing Subtitle",
-                    options=["gemini_audio", "whisper", "captions"],
+                    options=["gemini_audio", "groq_whisper", "whisper", "captions"],
                     index=0,
                     format_func=lambda s_src: SUBTITLE_SOURCE_LABELS[s_src],
                     disabled=caption_style == "none",
                     help="Gemini Audio Multimodal langsung mendengar suara klip (paling akurat "
-                    "untuk campur bahasa Inggris/Mandarin/Indonesia + Bilingual). Whisper lokal "
-                    "0 token cocok untuk video 1 bahasa.",
+                    "untuk campur bahasa + Bilingual). Groq Cloud Whisper sangat cepat. Whisper "
+                    "lokal 0 token cocok untuk video 1 bahasa.",
+                    key="studio_subtitle_source",
                 )
                 subtitle_translation: SubtitleTranslationMode = st.selectbox(
-                    "Terjemahan Subtitle (Non-Inggris -> English)",
+                    "Terjemahan Subtitle (8 Bahasa)",
                     options=["translate_en", "none", "bilingual_en"],
                     index=0,
                     format_func=lambda mode: SUBTITLE_TRANSLATION_LABELS[mode],
                     disabled=caption_style == "none",
-                    help="Pilih '1 Baris English' untuk akun global (@imungclips) agar video "
-                    "campur bahasa tetap tampil 100% English besar & bersih. Pilih 'Bahasa Asli "
-                    "Saja' untuk akun Indonesia (@imungclipsid).",
+                    help="Pilih '1 Baris Terjemahan' untuk akun global atau 'Bahasa Asli Saja' "
+                    "untuk mempertahankan bahasa sumber.",
+                    key="studio_subtitle_translation",
                 )
+                subtitle_target_lang: SubtitleTargetLanguage = "en"
+                if subtitle_translation != "none" and caption_style != "none":
+                    subtitle_target_lang = st.selectbox(
+                        "Bahasa Target Terjemahan",
+                        options=list(TRANSLATION_LANGUAGE_NAMES.keys()),
+                        format_func=lambda code: (
+                            f"{code.upper()} — {TRANSLATION_LANGUAGE_NAMES[code]}"
+                        ),
+                        key="studio_subtitle_target_lang",
+                    )  # type: ignore[assignment]
                 cap_font = st.selectbox(
                     "Font Subtitle (Bundled Studio Fonts)",
                     options=list(STUDIO_FONTS),
@@ -1424,24 +1896,25 @@ def _render_studio_panel(
                     value=defaults.show_opening_hook,
                 )
                 hook_style_opts: list[HookBannerStyle] = [
+                    "red_gradient",
                     "white_pill",
                     "yellow_pill",
                     "black_pill",
                     "dark_box",
                 ]
                 hook_banner_style: HookBannerStyle = st.selectbox(
-                    "Gaya & Warna Hook Banner",
+                    "Gaya & Warna Hook Banner (5 Preset)",
                     options=hook_style_opts,
                     index=(
                         hook_style_opts.index(defaults.hook_banner_style)
                         if defaults.hook_banner_style in hook_style_opts
-                        else 0
+                        else 1
                     ),
                     format_func=lambda s: HOOK_BANNER_STYLE_LABELS[s],
                     disabled=not show_hook,
-                    help="Pilih 'Putih Bulat · Teks Hitam' untuk tampilan stiker label putih "
-                    "bulat besar persis gaya Reels & TikTok. Di layout Split-Screen, banner "
-                    "otomatis ditempatkan tepat di garis tengah antara facecam & gameplay.",
+                    key="studio_hook_banner_style",
+                    help="Pilih 'Classic Red Pro' untuk banner gradasi merah tajam atau "
+                    "'Putih Bulat · Teks Hitam' gaya Reels & TikTok.",
                 )
                 hook_text_source: HookTextSource = st.selectbox(
                     "Sumber Teks Hook Banner",
@@ -1707,6 +2180,8 @@ def _render_studio_panel(
                 show_progress_bar=show_progress_bar,
                 show_editorial_badge=show_editorial_badge,
                 enable_dead_air_cut=enable_dead_air_cut,
+                render_mode=st.session_state.get("studio_render_mode", "separate"),
+                story_enable_tts=bool(st.session_state.get("studio_story_enable_tts", True)),
             )
             audit = evaluate_transformative_readiness(
                 preview_audit_opts, candidate=sample_candidate
@@ -1720,6 +2195,12 @@ def _render_studio_panel(
                     st.caption("✅ Aktif: " + " · ".join(audit.passed))
                 if audit.missing:
                     st.caption("💡 Saran peningkatan: " + " | ".join(audit.missing[:2]))
+                st.caption(
+                    "💡 Tip IG Reels: Untuk menghindari deteksi *Unoriginal content* secara "
+                    "struktural, pilih mode **🎬 Narrated Breakdown / Multi-Clip Story** "
+                    "di Tab **Batch & Kompilasi** (menggabungkan 2–5 cuplikan pendek dengan "
+                    "narasi host menyeluruh)."
+                )
                 st.caption(
                     "ℹ️ Instagram mengevaluasi orisinalitas secara bergulir dalam jendela 30 hari "
                     "(rolling 30-day window). Konsistensi konten transformatif/komentar membantu "
@@ -1795,6 +2276,22 @@ def _render_studio_panel(
                     wm_scale = st.slider(
                         "Ukuran (%)", 5, 45, 16, step=1, disabled=not wm_enabled
                     )
+
+                st.divider()
+                st.markdown("**▶️ Creator Attribution (Source Badge)**")
+                show_source_badge = st.checkbox(
+                    "Tampilkan Badge Sumber Channel (Kiri Bawah)",
+                    value=False,
+                    help="Menampilkan stiker gelap bulat `▶ NAMA CHANNEL` untuk atribusi kreator.",
+                    key="studio_show_source_badge",
+                )
+                source_badge_text = st.text_input(
+                    "Teks Source Badge (kosongkan = otomatis nama channel)",
+                    value=source_channel_name,
+                    placeholder="Contoh: RADITYA DIKA",
+                    disabled=not show_source_badge,
+                    key="studio_source_badge_text",
+                )
 
             with bc2:
                 st.markdown("**Audio Mixing (Voice · BGM · Hook SFX)**")
@@ -2001,13 +2498,49 @@ def _render_studio_panel(
             with bt1:
                 render_mode: RenderMode = st.radio(
                     "Mode Render Batch",
-                    options=["separate", "merged"],
+                    options=["separate", "merged", "narrated_story"],
                     format_func=lambda m: (
                         "Terpisah (1 file MP4 per klip)"
                         if m == "separate"
-                        else "Gabungan + Terpisah (Merged Highlight Compilation)"
+                        else (
+                            "Gabungan + Terpisah (Merged Highlight Compilation)"
+                            if m == "merged"
+                            else "🎬 Narrated Breakdown / Multi-Clip Story (IG Reels Ready)"
+                        )
                     ),
+                    key="studio_render_mode",
                 )
+                story_style: StoryStyle = "breakdown"
+                story_clip_max_seconds = 9.0
+                story_enable_tts = True
+                story_keep_separate = False
+                if render_mode == "narrated_story":
+                    story_style = st.selectbox(
+                        "Gaya Cerita Multi-Klip",
+                        options=list(STORY_STYLE_LABELS.keys()),
+                        format_func=lambda s: STORY_STYLE_LABELS[s],
+                        key="studio_story_style",
+                    )
+                    story_clip_max_seconds = st.slider(
+                        "Maks. Durasi / Cuplikan Bukti (detik)",
+                        min_value=5.0,
+                        max_value=20.0,
+                        value=9.0,
+                        step=0.5,
+                        key="studio_story_clip_max_s",
+                    )
+                    story_enable_tts = st.checkbox(
+                        "Aktifkan Narasi Suara Gemini 3.8 TTS",
+                        value=True,
+                        help="Jika dimatikan atau TTS sedang error, sistem otomatis memakai "
+                        "durasi baca narasi teks tanpa menggagalkan render.",
+                        key="studio_story_enable_tts",
+                    )
+                    story_keep_separate = st.checkbox(
+                        "Simpan juga file MP4 per klip terpisah",
+                        value=False,
+                        key="studio_story_keep_separate",
+                    )
                 compilation_title = st.text_input(
                     "Judul File Kompilasi (untuk mode Merged)",
                     placeholder="Contoh: best_moments_compilation",
@@ -2016,6 +2549,13 @@ def _render_studio_panel(
             with bt2:
                 fn_prefix = st.text_input("Prefix Nama File Output", placeholder="Opsional")
                 fn_suffix = st.text_input("Suffix Nama File Output", placeholder="Opsional")
+                isolate_subfolders = st.checkbox(
+                    "📁 Isolasi Subfolder Render Ulang (YYMMDD - Judul / Render 2)",
+                    value=False,
+                    help="Render ulang otomatis dipisah ke subfolder `Render 2`, `Render 3`, dst. "
+                    "agar file klip lama tidak tercampur.",
+                    key="studio_isolate_subfolders",
+                )
                 allow_full_fallback = st.checkbox(
                     "Izinkan fallback unduh video penuh untuk VOD > 20 menit",
                     value=False,
@@ -2023,7 +2563,7 @@ def _render_studio_panel(
                     "panjang ber-GB jika unduh parsial terkena HTTP 403.",
                 )
 
-    return RenderOptions(
+    built_options = RenderOptions(
         layout=layout_mode,
         facecam_position=facecam_pos,
         enable_face_tracking=enable_face_track,
@@ -2031,6 +2571,7 @@ def _render_studio_panel(
         caption_style=caption_style,
         subtitle_source=subtitle_source,
         subtitle_translation=subtitle_translation,
+        subtitle_target_language=subtitle_target_lang,
         caption_font=cap_font,
         caption_font_size=int(cap_size_custom) if cap_size_custom > 0 else None,
         text_case=text_case,
@@ -2054,6 +2595,8 @@ def _render_studio_panel(
         watermark_position=wm_pos,
         watermark_opacity=wm_opacity / 100.0,
         watermark_scale_percent=float(wm_scale),
+        show_source_badge=show_source_badge,
+        source_badge_text=source_badge_text.strip(),
         original_audio_volume=orig_vol_pct / 100.0,
         bgm_enabled=bgm_enabled,
         bgm_path=bgm_path,
@@ -2090,8 +2633,18 @@ def _render_studio_panel(
         hardware_encoder=hw_encoder,
         render_mode=render_mode,
         compilation_title=compilation_title,
+        story_style=story_style,
+        story_clip_max_seconds=float(story_clip_max_seconds),
+        story_enable_tts=story_enable_tts,
+        story_keep_separate_clips=story_keep_separate,
+        isolate_render_subfolders=isolate_subfolders,
         allow_full_video_fallback=allow_full_fallback,
     )
+    if save_prof_clicked and new_prof_name.strip():
+        save_profile(new_prof_name.strip(), built_options, settings.profiles_dir)
+        st.success(f"Profil '{new_prof_name.strip()}' berhasil disimpan!")
+        st.rerun()
+    return built_options
 
 
 def _render_manifest_review(
@@ -2489,9 +3042,168 @@ def _render_manifest_review(
                     )
                     st.error(str(exc))
 
+    # Manifest-first Multi-Clip Narrated Story Script Generator & Editor
+    story_expanded = (
+        manifest.story_script is not None
+        or st.session_state.get("studio_render_mode") == "narrated_story"
+    )
+    ui_ver = int(st.session_state.get("manifest_ui_ver", 0))
+    updated_story_script: StoryScript | None = manifest.story_script
+    with st.expander(
+        "🎬 Naskah Narrated Breakdown / Multi-Clip Story (IG Reels Ready)",
+        expanded=story_expanded,
+    ):
+        st.caption(
+            "Rangkai 2–5 klip terpilih menjadi satu video storytelling utuh dengan intro host, "
+            "jembatan narasi per cuplikan pendek, dan outro CTA (Manifest-First)."
+        )
+        st_c1, st_c2, st_c3, st_c4 = st.columns([2.0, 1.3, 1.4, 1.8])
+        with st_c1:
+            sc_style: StoryStyle = st.selectbox(
+                "Gaya Cerita",
+                options=list(STORY_STYLE_LABELS.keys()),
+                format_func=lambda s: STORY_STYLE_LABELS[s],
+                key="story_gen_style",
+            )
+        with st_c2:
+            sc_lang: CaptionLanguage = st.selectbox(
+                "Bahasa Naskah",
+                options=["auto", "en", "id"],
+                format_func=lambda code: CAPTION_LANG_LABELS[code],
+                key="story_gen_lang",
+            )
+        with st_c3:
+            sc_max_ev = st.slider(
+                "Maks. / Cuplikan (dtk)",
+                min_value=5.0,
+                max_value=20.0,
+                value=float(st.session_state.get("studio_story_clip_max_s", 9.0)),
+                step=0.5,
+                key="story_gen_max_ev",
+            )
+        with st_c4:
+            st.write("")
+            gen_story_clicked = st.button(
+                f"✨ Susun Naskah Story ({gen_selected_count} Klip Terpilih)",
+                type="secondary",
+                disabled=not api_ready or gen_selected_count == 0,
+                width="stretch",
+                key="btn_generate_story_script",
+            )
+        if gen_story_clicked:
+            with st.status(
+                f"Menyusun naskah Narrated Story ({gen_selected_count} klip)...",
+                expanded=True,
+            ) as st_box:
+                try:
+                    enriched_story = generate_story_script(
+                        manifest,
+                        settings,
+                        style=sc_style,
+                        language=sc_lang,
+                        max_evidence_seconds=float(sc_max_ev),
+                        safe_mode=safe_caption_mode,
+                        progress_callback=lambda msg: st.write(f"• {msg}"),
+                    )
+                    if manifest_path is not None:
+                        save_manifest(enriched_story, manifest_path)
+                    st.session_state["active_manifest"] = enriched_story
+                    st.session_state["manifest_ui_ver"] = ui_ver + 1
+                    st_box.update(
+                        label="Naskah Narrated Story siap direview & diedit!",
+                        state="complete",
+                        expanded=False,
+                    )
+                    st.rerun()
+                except Exception as exc:
+                    st_box.update(
+                        label="Gagal menyusun naskah Story",
+                        state="error",
+                        expanded=True,
+                    )
+                    st.error(str(exc))
+
+        if manifest.story_script is not None:
+            sc = manifest.story_script
+            st_k = f"{manifest_key_prefix}_v{ui_ver}_story"
+            s_top1, s_top2 = st.columns([2.4, 1.2])
+            with s_top1:
+                ed_story_title = st.text_input(
+                    "Judul Story (Pill Banner Intro)",
+                    value=sc.story_title,
+                    key=f"{st_k}_title",
+                )
+            with s_top2:
+                ed_story_badge = st.text_input(
+                    "Badge Editorial",
+                    value=sc.context_badge,
+                    key=f"{st_k}_badge",
+                )
+            ed_opening_hook = st.text_area(
+                "Narasi Opening Hook",
+                value=sc.opening_hook,
+                height=68,
+                key=f"{st_k}_opening",
+            )
+            edited_beats: list[StoryBeat] = []
+            for b_idx, beat in enumerate(sc.beats):
+                with st.container(border=True):
+                    bc_l, bc_r = st.columns([2.4, 1.0])
+                    with bc_l:
+                        b_label = st.text_input(
+                            f"Label Chapter Beat #{b_idx + 1} (Klip #{beat.candidate_index + 1})",
+                            value=beat.chapter_label,
+                            key=f"{st_k}_b{b_idx}_label",
+                        )
+                    with bc_r:
+                        b_ev = st.number_input(
+                            "Durasi Bukti (dtk)",
+                            min_value=3.0,
+                            max_value=30.0,
+                            value=float(beat.evidence_seconds),
+                            step=0.5,
+                            key=f"{st_k}_b{b_idx}_ev",
+                        )
+                    b_narr = st.text_input(
+                        f"Narasi Jembatan Beat #{b_idx + 1}",
+                        value=beat.narration_script,
+                        key=f"{st_k}_b{b_idx}_narr",
+                    )
+                    edited_beats.append(
+                        beat.model_copy(
+                            update={
+                                "chapter_label": b_label.strip(),
+                                "narration_script": b_narr.strip(),
+                                "evidence_seconds": float(b_ev),
+                            }
+                        )
+                    )
+            out_c1, out_c2 = st.columns([2.4, 1.2])
+            with out_c1:
+                ed_outro = st.text_input(
+                    "Narasi Closing Outro",
+                    value=sc.closing_outro,
+                    key=f"{st_k}_outro",
+                )
+            with out_c2:
+                ed_outro_cta = st.text_input(
+                    "Pill Banner Outro CTA",
+                    value=sc.outro_cta,
+                    key=f"{st_k}_outro_cta",
+                )
+            updated_story_script = sc.model_copy(
+                update={
+                    "story_title": ed_story_title.strip(),
+                    "context_badge": ed_story_badge.strip().upper(),
+                    "opening_hook": ed_opening_hook.strip(),
+                    "beats": edited_beats,
+                    "closing_outro": ed_outro.strip(),
+                    "outro_cta": ed_outro_cta.strip(),
+                }
+            )
+
     updated_candidates: list[ClipCandidate] = []
     has_invalid_range = False
-    ui_ver = int(st.session_state.get("manifest_ui_ver", 0))
     max_video_dur = float(manifest.source.duration_seconds or 0.0)
 
     for idx, clip in enumerate(manifest.candidates):
@@ -2766,6 +3478,15 @@ def _render_manifest_review(
                         )
                     )
 
+            _render_clip_subtitle_editor(
+                manifest=manifest,
+                manifest_path=manifest_path,
+                candidate_index=idx,
+                settings=settings,
+                key_prefix=f"{manifest_key_prefix}_v{ui_ver}_s2c{idx}",
+                allow_reburn=False,
+            )
+
             _render_social_caption_box(
                 clip,
                 key_prefix=f"{manifest_key_prefix}_clip{idx + 1:02d}",
@@ -2774,28 +3495,60 @@ def _render_manifest_review(
 
     first_selected_cand = next((c for c in updated_candidates if c.selected), None)
     render_options = _render_studio_panel(
-        settings, lang, sample_candidate=first_selected_cand
+        settings,
+        lang,
+        sample_candidate=first_selected_cand,
+        source_channel_name=manifest.source.channel_name or "",
     )
 
-    updated_manifest = manifest.model_copy(update={"candidates": updated_candidates})
+    updated_manifest = manifest.model_copy(
+        update={
+            "candidates": updated_candidates,
+            "story_script": updated_story_script,
+        }
+    )
     selected_count = sum(1 for c in updated_manifest.candidates if c.selected)
 
-    btn_save, btn_render = st.columns([1, 2])
+    btn_save, btn_nle, btn_render = st.columns([1, 1.2, 1.8])
     with btn_save:
         if st.button(
             t("save_manifest_btn", lang),
             disabled=has_invalid_range or not manifest_path,
+            width="stretch",
         ):
             if manifest_path is not None:
                 save_manifest(updated_manifest, manifest_path)
                 st.session_state["active_manifest"] = updated_manifest
                 st.success(f"Manifest diperbarui: {manifest_path.name}")
+    with btn_nle:
+        nle_stem = updated_manifest.source.video_id or updated_manifest.source.local_path.stem
+        nle_bytes = build_nle_zip_bytes(
+            updated_manifest,
+            settings.temp_dir,
+            ffprobe_bin=settings.resolve_ffprobe_bin(),
+            translation_mode=render_options.subtitle_translation,
+        )
+        st.download_button(
+            label="🎞️ Export NLE (.ZIP)",
+            data=nle_bytes,
+            file_name=f"{nle_stem}_NLE_Premiere_Resolve.zip",
+            mime="application/zip",
+            width="stretch",
+            help="Berisi _Premiere.xml, .fcpxml v1.10 (DaVinci Resolve), .srt gabungan, "
+            "dan .srt per klip.",
+            key=f"dl_nle_s2_{nle_stem}_{selected_count}",
+        )
 
     with btn_render:
         ffmpeg_ready = settings.resolve_ffmpeg_bin() is not None
         render_disabled = has_invalid_range or selected_count == 0 or not ffmpeg_ready
+        render_btn_label = (
+            f"🎬 Tahap 2: Render Narrated Story ({selected_count} Klip → 1 Video)"
+            if render_options.render_mode == "narrated_story"
+            else t("render_btn", lang, count=selected_count)
+        )
         if st.button(
-            t("render_btn", lang, count=selected_count),
+            render_btn_label,
             type="primary",
             disabled=render_disabled,
             width="stretch",
@@ -2827,11 +3580,20 @@ def _render_manifest_review(
                         )
                     total_s = time.perf_counter() - started
                     fail_note = f", {len(result.failed_clips)} gagal" if result.failed_clips else ""
-                    render_box.update(
-                        label=(
+                    if result.story_path and not result.clips:
+                        done_label = f"Narrated Story selesai dirender ({total_s:.1f} dtk)!"
+                    elif result.story_path:
+                        done_label = (
+                            f"Selesai merender {len(result.clips)} klip + 1 Narrated Story"
+                            f"{fail_note} ({total_s:.1f} dtk)!"
+                        )
+                    else:
+                        done_label = (
                             f"Selesai merender {len(result.clips)} klip{fail_note} "
                             f"({total_s:.1f} dtk)!"
-                        ),
+                        )
+                    render_box.update(
+                        label=done_label,
                         state="complete",
                         expanded=bool(result.failed_clips),
                     )
@@ -2849,26 +3611,49 @@ def _render_outputs(
 ) -> None:
     """Display rendered MP4 clips, Batch ZIP download, Merged Compilation, and Failed Retry."""
     st.divider()
-    st.subheader(t("outputs_header", lang, count=len(result.clips)))
+    output_count = len(result.clips) + (1 if result.story_path else 0)
+    st.subheader(t("outputs_header", lang, count=output_count))
 
-    # Batch .ZIP download + Selective Retry for failed clips
-    top_act_l, top_act_r = st.columns([2, 1])
+    # Batch .ZIP download + Export NLE + Selective Retry for failed clips
+    top_act_l, top_act_m, top_act_r = st.columns([1.9, 1.1, 1.0])
     with top_act_l:
-        if result.clips:
+        if result.clips or result.story_path:
             zip_bytes = build_clips_zip_bytes(
                 result.clips,
                 include_captions=True,
                 compilation_path=result.compilation_path,
+                story_path=result.story_path,
             )
             stem = result.source.video_id or result.source.local_path.stem
             st.download_button(
-                label=t("download_zip_btn", lang, count=len(result.clips)),
+                label=t("download_zip_btn", lang, count=output_count),
                 data=zip_bytes,
                 file_name=f"{stem}_clips_bundle.zip",
                 mime="application/zip",
                 type="primary",
                 width="stretch",
-                key=f"dl_zip_{stem}_{len(result.clips)}",
+                key=f"dl_zip_{stem}_{output_count}",
+            )
+
+    with top_act_m:
+        if manifest is not None:
+            nle_out_stem = result.source.video_id or result.source.local_path.stem
+            last_opts: RenderOptions = (
+                st.session_state.get("last_render_options") or RenderOptions()
+            )
+            nle_out_bytes = build_nle_zip_bytes(
+                manifest,
+                settings.temp_dir,
+                ffprobe_bin=settings.resolve_ffprobe_bin(),
+                translation_mode=last_opts.subtitle_translation,
+            )
+            st.download_button(
+                label="🎞️ Export NLE (.ZIP)",
+                data=nle_out_bytes,
+                file_name=f"{nle_out_stem}_NLE_Premiere_Resolve.zip",
+                mime="application/zip",
+                width="stretch",
+                key=f"dl_nle_s3_{nle_out_stem}_{output_count}",
             )
 
     with top_act_r:
@@ -2917,6 +3702,63 @@ def _render_outputs(
             for failed in result.failed_clips:
                 st.error(f"**Klip #{failed.candidate_index + 1} — {failed.title}**: {failed.error}")
 
+    if result.story_path is not None and result.story_path.is_file():
+        with st.container(border=True):
+            dur_badge = (
+                f" (`{result.story_duration_seconds:.1f} dtk`)"
+                if result.story_duration_seconds
+                else ""
+            )
+            st.markdown(f"#### {t('story_header', lang)}{dur_badge}")
+            st.video(str(result.story_path))
+            st.download_button(
+                label=f"Unduh Narrated Story ({result.story_path.name})",
+                data=result.story_path.read_bytes(),
+                file_name=result.story_path.name,
+                mime="video/mp4",
+                key=f"dl_story_{result.story_path.name}",
+                type="primary",
+                width="stretch",
+            )
+            story_cap_path = result.story_path.with_suffix(".caption.txt")
+            if story_cap_path.is_file():
+                cap_txt = story_cap_path.read_text(encoding="utf-8")
+                with st.expander("📋 Caption Siap Upload Story (.caption.txt)", expanded=False):
+                    st.code(cap_txt, language=None)
+                    st.download_button(
+                        label=f"Unduh {story_cap_path.name}",
+                        data=cap_txt.encode("utf-8"),
+                        file_name=story_cap_path.name,
+                        mime="text/plain",
+                        key=f"dl_story_cap_{story_cap_path.name}",
+                    )
+            story_qc_key = f"qc_story_{result.story_path.stem}"
+            if st.button(
+                "🎞️ Inspeksi Filmstrip + Waveform Story (QC)",
+                key=f"btn_qc_story_{result.story_path.stem}",
+                width="stretch",
+            ):
+                try:
+                    qc_png = settings.temp_dir / f"qc_{result.story_path.stem}.png"
+                    ffmpeg_exe = settings.resolve_ffmpeg_bin() or settings.ffmpeg_bin
+                    render_timeline_filmstrip(
+                        result.story_path,
+                        qc_png,
+                        ffmpeg_bin=ffmpeg_exe,
+                        ffprobe_bin=settings.resolve_ffprobe_bin(),
+                        fonts_dir=settings.resolve_fonts_dir(),
+                    )
+                    st.session_state[story_qc_key] = str(qc_png)
+                except Exception as qc_exc:
+                    st.error(f"Gagal membuat filmstrip QC Story: {qc_exc}")
+            saved_story_qc = st.session_state.get(story_qc_key)
+            if saved_story_qc and Path(saved_story_qc).is_file():
+                st.image(
+                    saved_story_qc,
+                    caption="Filmstrip Visual + Waveform RMS Story",
+                    width="stretch",
+                )
+
     if result.compilation_path is not None and result.compilation_path.is_file():
         with st.container(border=True):
             st.markdown(f"#### {t('compilation_header', lang)}")
@@ -2962,6 +3804,33 @@ def _render_outputs(
                         key=f"dl_{idx}_{rendered.output_path.name}",
                         width="stretch",
                     )
+                    srt_file = rendered.output_path.with_suffix(".srt")
+                    if srt_file.is_file():
+                        st.download_button(
+                            label=f"📝 Unduh Subtitle ({srt_file.name})",
+                            data=srt_file.read_bytes(),
+                            file_name=srt_file.name,
+                            mime="text/plain",
+                            key=f"dl_srt_{idx}_{srt_file.name}",
+                            width="stretch",
+                        )
+                    if manifest is not None:
+                        target_cand_idx = (
+                            rendered.candidate_index
+                            if rendered.candidate_index is not None
+                            else idx
+                        )
+                        if 0 <= target_cand_idx < len(manifest.candidates):
+                            out_ui_ver = int(st.session_state.get("manifest_ui_ver", 0))
+                            _render_clip_subtitle_editor(
+                                manifest=manifest,
+                                manifest_path=manifest_path,
+                                candidate_index=target_cand_idx,
+                                settings=settings,
+                                key_prefix=f"out_v{out_ui_ver}_s3c{idx}_{target_cand_idx}",
+                                allow_reburn=True,
+                                rendered_slot_idx=idx,
+                            )
                     qc_state_key = f"qc_filmstrip_{idx}_{rendered.output_path.stem}"
                     if st.button(
                         "🎞️ Inspeksi Filmstrip + Waveform (QC)",
@@ -3004,7 +3873,9 @@ def main() -> None:
     base_settings = Settings.load()
     base_settings.ensure_directories()
     settings, moment_mix, force_retranscribe, lang = _render_sidebar(base_settings)
-    api_ready = settings.is_llm_configured()
+    api_ready = settings.is_llm_configured() or bool(
+        st.session_state.get("sidebar_local_heuristic", False)
+    )
 
     st.title("🎬 Auto Clipper Studio")
     st.caption(t("app_subtitle", lang))
@@ -3035,7 +3906,9 @@ def main() -> None:
         _render_manifest_review(active_manifest, active_manifest_path, settings, lang)
 
     render_result: PipelineResult | None = st.session_state.get("render_result")
-    if render_result is not None and (render_result.clips or render_result.failed_clips):
+    if render_result is not None and (
+        render_result.clips or render_result.failed_clips or render_result.story_path
+    ):
         _render_outputs(render_result, active_manifest, active_manifest_path, settings, lang)
 
     st.divider()
