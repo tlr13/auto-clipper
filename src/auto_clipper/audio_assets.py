@@ -52,6 +52,7 @@ class StudioDefaults(BaseModel):
     outro_sfx_filename: str = ""
     outro_sfx_volume_pct: int = Field(default=90, ge=0, le=150)
     outro_sfx_mode: OutroSfxMode = "overlay"
+    enable_word_alignment: bool = True
     watermark_enabled: bool = False
     watermark_text: str = ""
     watermark_position: WatermarkPosition = "top_right"

@@ -2582,6 +2582,7 @@ def _render_studio_panel(
                             ),
                             outro_sfx_volume_pct=int(outro_sfx_vol_pct),
                             outro_sfx_mode=outro_sfx_mode,
+                            enable_word_alignment=enable_word_alignment,
                             watermark_enabled=wm_enabled,
                             watermark_text=wm_text.strip(),
                             watermark_position=wm_pos,
@@ -2606,6 +2607,7 @@ def _render_studio_panel(
                             "studio_outro_sfx_enabled",
                             "studio_outro_sfx_select",
                             "studio_outro_sfx_mode",
+                            "studio_enable_word_alignment",
                             "studio_title_y_percent",
                         ):
                             st.session_state.pop(k, None)
