@@ -11,7 +11,7 @@ from typing import Final
 import numpy as np
 from pydantic import BaseModel, Field
 
-from auto_clipper.models import HookBannerStyle, HookDurationMode, WatermarkPosition
+from auto_clipper.models import HookBannerStyle, HookDurationMode, OutroSfxMode, WatermarkPosition
 
 SAMPLE_RATE: Final[int] = 44100
 AUDIO_EXTENSIONS: Final[frozenset[str]] = frozenset({".mp3", ".wav", ".m4a", ".ogg", ".flac"})
@@ -48,6 +48,10 @@ class StudioDefaults(BaseModel):
     hook_sfx_enabled: bool = True
     sfx_filename: str = DEFAULT_SFX_FILENAME
     hook_sfx_volume_pct: int = Field(default=65, ge=0, le=100)
+    outro_sfx_enabled: bool = False
+    outro_sfx_filename: str = ""
+    outro_sfx_volume_pct: int = Field(default=90, ge=0, le=150)
+    outro_sfx_mode: OutroSfxMode = "overlay"
     watermark_enabled: bool = False
     watermark_text: str = ""
     watermark_position: WatermarkPosition = "top_right"

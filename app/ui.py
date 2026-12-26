@@ -62,6 +62,7 @@ from auto_clipper.models import (
     LLMProvider,
     ManualClipSpec,
     MomentMix,
+    OutroSfxMode,
     PipelineResult,
     RenderMode,
     RenderOptions,
@@ -1284,6 +1285,15 @@ def _render_manual_clip_tab(settings: Settings, lang: UILanguage) -> None:
                 key="manual_auto_title_lang",
             )
 
+    merge_manual_clips = st.checkbox(
+        "🔗 Gabungkan semua klip timestamp di atas menjadi 1 video utuh",
+        value=len(parsed_specs) >= 2,
+        disabled=len(parsed_specs) < 2,
+        key="manual_merge_clips",
+        help="Otomatis mengaktifkan mode Gabungan (Merged) di Studio Render. "
+        "Jika Outro Meme SFX aktif, suara akhir hanya diputar 1x di penutup video gabungan.",
+    )
+
     has_source = bool(manual_url.strip()) if src_mode == "url" else (manual_upload is not None)
     ready_to_load = has_source and bool(parsed_specs) and not parse_errors
 
@@ -1293,6 +1303,8 @@ def _render_manual_clip_tab(settings: Settings, lang: UILanguage) -> None:
         disabled=not ready_to_load,
         key="btn_load_manual_clips",
     ):
+        if merge_manual_clips and len(parsed_specs) >= 2:
+            st.session_state["pending_manual_render_mode"] = "merged"
         if src_mode == "url":
             cleaned_url = manual_url.strip()
             src_kind = "gdrive" if is_google_drive_url(cleaned_url) else "youtube"
@@ -1349,6 +1361,8 @@ def _apply_pending_profile_to_state(opts: RenderOptions) -> None:
     st.session_state["studio_color_grade"] = opts.color_grade
     st.session_state["studio_bgm_enabled"] = opts.bgm_enabled
     st.session_state["studio_sfx_enabled"] = opts.hook_sfx_enabled
+    st.session_state["studio_outro_sfx_enabled"] = opts.outro_sfx_enabled
+    st.session_state["studio_outro_sfx_mode"] = opts.outro_sfx_mode
     st.session_state["studio_render_mode"] = opts.render_mode
     st.session_state["studio_story_enable_tts"] = opts.story_enable_tts
     st.session_state["studio_auto_hdr"] = opts.auto_hdr_tonemap
@@ -1603,6 +1617,10 @@ def _render_studio_panel(
     if pending_prof is not None:
         _apply_pending_profile_to_state(pending_prof)
 
+    pending_rm = st.session_state.pop("pending_manual_render_mode", None)
+    if pending_rm in {"separate", "merged", "narrated_story"}:
+        st.session_state["studio_render_mode"] = pending_rm
+
     defaults = load_studio_defaults(settings.studio_defaults_path)
     bgm_catalog = list_available_bgm(settings.audio_dir, settings.uploads_dir)
     sfx_catalog = list_available_sfx(settings.audio_dir, settings.uploads_dir)
@@ -1695,6 +1713,8 @@ def _render_studio_panel(
             active_pills.append(f"BGM Otomatis ({defaults.bgm_volume_pct}%)")
         if defaults.hook_sfx_enabled and sfx_catalog:
             active_pills.append("Hook SFX 0.0 dtk")
+        if defaults.outro_sfx_enabled and defaults.outro_sfx_filename:
+            active_pills.append(f"Outro SFX ({defaults.outro_sfx_filename})")
         if defaults.watermark_enabled and defaults.watermark_text:
             active_pills.append(f"Watermark `{defaults.watermark_text}`")
         if active_pills:
@@ -2448,6 +2468,90 @@ def _render_studio_panel(
                 )
 
                 st.divider()
+                outro_sfx_enabled = st.checkbox(
+                    "🔊 Outro / Meme SFX (Audio di Akhir Video — misal 'GET OUT')",
+                    value=defaults.outro_sfx_enabled,
+                    key="studio_outro_sfx_enabled",
+                    help="Memutar suara meme / efek audio di bagian akhir video. Jika Mode Render "
+                    "Gabungan (Merged) aktif, audio hanya diputar 1x di penutup video gabungan.",
+                )
+                outro_sfx_path: Path | None = None
+                outro_sfx_upload = st.file_uploader(
+                    "Upload Audio Meme / Outro (MP3/WAV/M4A — otomatis tersimpan)",
+                    type=["mp3", "wav", "m4a", "ogg"],
+                    disabled=not outro_sfx_enabled,
+                    key="studio_outro_sfx_upload",
+                )
+                if outro_sfx_upload is not None:
+                    uploaded_outro = _persist_uploaded_asset(
+                        outro_sfx_upload, settings.uploads_dir, "sfx"
+                    )
+                    if uploaded_outro is not None:
+                        st.session_state["saved_outro_sfx_path"] = uploaded_outro
+                        sfx_catalog = list_available_sfx(
+                            settings.audio_dir, settings.uploads_dir
+                        )
+                        if defaults.outro_sfx_filename != uploaded_outro.name:
+                            defaults = defaults.model_copy(
+                                update={
+                                    "outro_sfx_filename": uploaded_outro.name,
+                                    "outro_sfx_enabled": True,
+                                }
+                            )
+                            save_studio_defaults(defaults, settings.studio_defaults_path)
+                            st.session_state["studio_outro_sfx_select"] = uploaded_outro
+
+                if sfx_catalog:
+                    outro_paths = [p for p, _lbl in sfx_catalog]
+                    outro_labels = {p: lbl for p, lbl in sfx_catalog}
+                    outro_def_idx = next(
+                        (
+                            i
+                            for i, p in enumerate(outro_paths)
+                            if defaults.outro_sfx_filename
+                            and (
+                                p.name == defaults.outro_sfx_filename
+                                or p.stem == Path(defaults.outro_sfx_filename).stem
+                            )
+                        ),
+                        0,
+                    )
+                    outro_sfx_path = st.selectbox(
+                        "Pilih Audio Outro / Meme Aktif",
+                        options=outro_paths,
+                        index=outro_def_idx,
+                        format_func=lambda p: outro_labels.get(p, p.name),
+                        disabled=not outro_sfx_enabled,
+                        key="studio_outro_sfx_select",
+                    )
+                    if (
+                        outro_sfx_enabled
+                        and outro_sfx_path is not None
+                        and outro_sfx_path.is_file()
+                    ):
+                        st.audio(str(outro_sfx_path))
+                outro_sfx_mode: OutroSfxMode = st.radio(
+                    "Gaya Pemasangan Audio Akhir",
+                    options=["overlay", "append_freeze"],
+                    index=0 if defaults.outro_sfx_mode == "overlay" else 1,
+                    format_func=lambda m: (
+                        "Timpa di detik terakhir video (Overlay — durasi tetap)"
+                        if m == "overlay"
+                        else "Freeze Frame terakhir + Putar penuh di ujung (Append Freeze)"
+                    ),
+                    disabled=not outro_sfx_enabled,
+                    key="studio_outro_sfx_mode",
+                )
+                outro_sfx_vol_pct = st.slider(
+                    "Volume Outro / Meme SFX (%)",
+                    0,
+                    150,
+                    int(defaults.outro_sfx_volume_pct),
+                    step=5,
+                    disabled=not outro_sfx_enabled,
+                )
+
+                st.divider()
                 pref_c1, pref_c2 = st.columns([2, 1])
                 with pref_c1:
                     if st.button(
@@ -2470,6 +2574,14 @@ def _render_studio_panel(
                             hook_sfx_enabled=sfx_enabled,
                             sfx_filename=sfx_path.name if sfx_path else defaults.sfx_filename,
                             hook_sfx_volume_pct=int(sfx_vol_pct),
+                            outro_sfx_enabled=outro_sfx_enabled,
+                            outro_sfx_filename=(
+                                outro_sfx_path.name
+                                if outro_sfx_path
+                                else defaults.outro_sfx_filename
+                            ),
+                            outro_sfx_volume_pct=int(outro_sfx_vol_pct),
+                            outro_sfx_mode=outro_sfx_mode,
                             watermark_enabled=wm_enabled,
                             watermark_text=wm_text.strip(),
                             watermark_position=wm_pos,
@@ -2491,6 +2603,9 @@ def _render_studio_panel(
                             "studio_bgm_select",
                             "studio_sfx_enabled",
                             "studio_sfx_select",
+                            "studio_outro_sfx_enabled",
+                            "studio_outro_sfx_select",
+                            "studio_outro_sfx_mode",
                             "studio_title_y_percent",
                         ):
                             st.session_state.pop(k, None)
@@ -2626,6 +2741,10 @@ def _render_studio_panel(
         hook_sfx_enabled=sfx_enabled,
         hook_sfx_path=sfx_path,
         hook_sfx_volume=sfx_vol_pct / 100.0,
+        outro_sfx_enabled=outro_sfx_enabled,
+        outro_sfx_path=outro_sfx_path,
+        outro_sfx_volume=outro_sfx_vol_pct / 100.0,
+        outro_sfx_mode=outro_sfx_mode,
         enable_audio_pause_snap=enable_pause_snap,
         transformative_mode=transformative_mode,
         editorial_intro_mode=editorial_intro_mode,

@@ -17,6 +17,7 @@ from auto_clipper.audio_snap import read_clip_rms_frames, snap_clip_edges_to_aud
 from auto_clipper.captions_yt import fetch_youtube_captions
 from auto_clipper.config import Settings
 from auto_clipper.cutter import (
+    apply_outro_sfx_to_video,
     concat_clips_to_compilation,
     cut_clips,
     cut_single_clip,
@@ -309,6 +310,7 @@ def _options_require_studio_engine(options: RenderOptions) -> bool:
         or options.isolate_render_subfolders
         or options.bgm_enabled
         or options.hook_sfx_enabled
+        or options.outro_sfx_enabled
         or abs(options.original_audio_volume - 1.0) > 0.01
         or options.enable_face_tracking
         or options.enable_audio_pause_snap
@@ -463,6 +465,27 @@ def render_manifest(
         manifest.source.title,
         isolate_subfolders=options.isolate_render_subfolders,
     )
+    has_valid_outro_sfx = (
+        options.outro_sfx_enabled
+        and options.outro_sfx_path is not None
+        and options.outro_sfx_path.is_file()
+        and options.outro_sfx_volume > 0.0
+    )
+    defer_outro_to_compilation = (
+        options.render_mode == "merged"
+        and len(selected_pairs) >= 2
+        and has_valid_outro_sfx
+    )
+    outro_sfx_dur: float | None = None
+    if (
+        has_valid_outro_sfx
+        and options.outro_sfx_path is not None
+        and not defer_outro_to_compilation
+    ):
+        outro_sfx_dur = probe_audio_duration(
+            options.outro_sfx_path,
+            ffprobe_bin=cfg.resolve_ffprobe_bin(),
+        )
 
     for order_idx, (cand_idx, candidate) in enumerate(selected_pairs, start=1):
         slug = sanitize_filename(candidate.title)
@@ -1084,6 +1107,10 @@ def render_manifest(
                     if effective_layout != options.layout
                     else options
                 )
+                if defer_outro_to_compilation:
+                    effective_options = effective_options.model_copy(
+                        update={"outro_sfx_enabled": False}
+                    )
                 plan = build_render_plan(
                     candidate=active_candidate,
                     options=effective_options,
@@ -1103,6 +1130,7 @@ def render_manifest(
                     editorial_badge_text=editorial_badge_text,
                     video_pre_filter=video_pre_filter,
                     keep_segments=keep_segments,
+                    outro_sfx_duration_seconds=outro_sfx_dur,
                 )
                 filter_complex = plan.filter_complex
                 video_filter = plan.video_filter
@@ -1220,6 +1248,23 @@ def render_manifest(
             encoder_args=encoder_spec.ffmpeg_args,
             progress_callback=progress_callback,
         )
+        if (
+            defer_outro_to_compilation
+            and compilation_path is not None
+            and options.outro_sfx_path is not None
+        ):
+            apply_outro_sfx_to_video(
+                compilation_path,
+                options.outro_sfx_path,
+                cfg,
+                volume=options.outro_sfx_volume,
+                mode=options.outro_sfx_mode,
+                audio_loudnorm=cfg.audio_loudnorm,
+                ffmpeg_exe=ffmpeg_exe,
+                ffprobe_exe=cfg.resolve_ffprobe_bin(),
+                encoder_args=encoder_spec.ffmpeg_args,
+                progress_callback=progress_callback,
+            )
 
     final_manifest = (
         manifest.model_copy(update={"candidates": updated_candidates})

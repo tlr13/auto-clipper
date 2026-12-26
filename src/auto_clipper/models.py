@@ -52,6 +52,7 @@ SubtitleTargetLanguage = Literal["en", "id", "ja", "ko", "zh", "es", "fr", "ar"]
 CaptionLanguage = Literal["auto", "en", "id"]
 TextCaseMode = Literal["theme", "uppercase", "original", "title"]
 HookDurationMode = Literal["timed", "entire"]
+OutroSfxMode = Literal["overlay", "append_freeze"]
 HookTextSource = Literal["title", "hook_line"]
 HookBannerStyle = Literal["dark_box", "white_pill", "yellow_pill", "black_pill", "red_gradient"]
 EditorialIntroMode = Literal["cold_open", "overlay_duck"]
@@ -454,6 +455,10 @@ class RenderOptions(BaseModel):
     hook_sfx_enabled: bool = False
     hook_sfx_path: Path | None = None
     hook_sfx_volume: float = Field(default=0.80, ge=0.0, le=1.0)
+    outro_sfx_enabled: bool = False
+    outro_sfx_path: Path | None = None
+    outro_sfx_volume: float = Field(default=0.90, ge=0.0, le=1.5)
+    outro_sfx_mode: OutroSfxMode = "overlay"
     # Transformative Editorial Mode (Instagram Reels Originality & Meaningful Enhancement)
     transformative_mode: bool = False
     editorial_intro_mode: EditorialIntroMode = "cold_open"

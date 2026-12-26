@@ -1609,6 +1609,7 @@ def build_render_plan(
     editorial_badge_text: str = "",
     video_pre_filter: str = "",
     keep_segments: list[KeepSegment] | None = None,
+    outro_sfx_duration_seconds: float | None = None,
 ) -> RenderFilterPlan:
     """Build full video + grade/HDR + tight jump-cuts + cold-open/zoom/bar + audio mix plan."""
     play_w, play_h = _layout_dimensions(options.layout)
@@ -1792,19 +1793,48 @@ def build_render_plan(
         extra_inputs.append(([], options.hook_sfx_path))
         next_input_idx += 1
 
+    wants_outro_sfx = (
+        options.outro_sfx_enabled
+        and options.outro_sfx_path is not None
+        and options.outro_sfx_path.is_file()
+        and options.outro_sfx_volume > 0.0
+    )
+    outro_sfx_idx: int | None = None
+    outro_eff_dur = 0.0
+    if wants_outro_sfx and options.outro_sfx_path is not None:
+        outro_sfx_idx = next_input_idx
+        extra_inputs.append(([], options.outro_sfx_path))
+        next_input_idx += 1
+        raw_outro_dur = (
+            outro_sfx_duration_seconds
+            if (outro_sfx_duration_seconds is not None and outro_sfx_duration_seconds > 0.0)
+            else 1.5
+        )
+        outro_eff_dur = round(max(0.2, min(raw_outro_dur, 8.0)), 3)
+
+    base_total_dur = total_dur
+    wants_outro_freeze = outro_sfx_idx is not None and options.outro_sfx_mode == "append_freeze"
+    if wants_outro_freeze:
+        total_dur = round(base_total_dur + outro_eff_dur, 3)
+
     has_video_overlays = (
         hook_banner_idx is not None
         or wm_idx is not None
         or source_badge_idx is not None
         or has_post_layout_video_fx
+        or wants_outro_freeze
     )
     needs_audio_complex = (
-        has_tight_cuts or bgm_idx is not None or sfx_idx is not None or vo_idx is not None
+        has_tight_cuts
+        or bgm_idx is not None
+        or sfx_idx is not None
+        or outro_sfx_idx is not None
+        or vo_idx is not None
     )
     needs_complex = bool(fc_video) or has_video_overlays or needs_audio_complex
 
     edge_fade_clause = (
-        build_audio_edge_fade_clause(total_dur, fade_seconds=0.03)
+        build_audio_edge_fade_clause(base_total_dur, fade_seconds=0.03)
         if options.enable_audio_edge_fades
         else ""
     )
@@ -1954,6 +1984,12 @@ def build_render_plan(
         )
         base_v_label = "[vsb]"
 
+    if wants_outro_freeze:
+        fc_parts.append(
+            f"{base_v_label}tpad=stop_mode=clone:stop_duration={outro_eff_dur:.3f}[v_outro]"
+        )
+        base_v_label = "[v_outro]"
+
     if base_v_label != "[vout]" and fc_parts and fc_parts[-1].endswith(base_v_label):
         fc_parts[-1] = fc_parts[-1][: -len(base_v_label)] + "[vout]"
 
@@ -2034,12 +2070,31 @@ def build_render_plan(
             )
             mix_labels.append("[a_sfx]")
 
+        if outro_sfx_idx is not None:
+            if wants_outro_freeze:
+                outro_delay_ms = int(round(base_total_dur * 1000))
+            else:
+                outro_delay_ms = int(round(max(0.0, base_total_dur - outro_eff_dur) * 1000))
+            fc_parts.append(
+                f"[{outro_sfx_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"atrim=duration={outro_eff_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={options.outro_sfx_volume:.3f},"
+                f"adelay={outro_delay_ms}|{outro_delay_ms}:all=1[a_outro_sfx]"
+            )
+            mix_labels.append("[a_outro_sfx]")
+
         loudnorm_tail = ",loudnorm=I=-14:TP=-1.5:LRA=11" if audio_loudnorm else ""
         if len(mix_labels) == 1:
             fc_parts.append(
                 f"{mix_labels[0]}anull{loudnorm_tail}[aout]"
                 if loudnorm_tail
                 else f"{mix_labels[0]}anull[aout]"
+            )
+        elif wants_outro_freeze:
+            fc_parts.append(
+                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:"
+                f"duration=longest:dropout_transition=2:normalize=0,"
+                f"atrim=duration={total_dur:.3f},asetpts=PTS-STARTPTS{loudnorm_tail}[aout]"
             )
         else:
             fc_parts.append(
@@ -2058,7 +2113,7 @@ def build_render_plan(
             audio_parts_complex.append("loudnorm=I=-14:TP=-1.5:LRA=11")
         audio_filter_out = ",".join(audio_parts_complex) if audio_parts_complex else None
 
-    needs_duration_override = use_cold_open or has_tight_cuts
+    needs_duration_override = use_cold_open or has_tight_cuts or wants_outro_freeze
     return RenderFilterPlan(
         extra_inputs=extra_inputs,
         filter_complex=";".join(fc_parts),

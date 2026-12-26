@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from auto_clipper.config import Settings
 from auto_clipper.encoders import CPU_X264, detect_video_encoder
-from auto_clipper.models import ClipCandidate, RenderedClip
+from auto_clipper.models import ClipCandidate, OutroSfxMode, RenderedClip
 
 ProgressCallback = Callable[[str], None]
 
@@ -380,3 +381,156 @@ def concat_clips_to_compilation(
             concat_list.unlink()
         except OSError:
             pass
+
+
+def _probe_media_duration(media_path: Path, ffprobe_exe: str | None) -> float:
+    """Return media duration in seconds using `ffprobe`, or `0.0` if unavailable."""
+    if not ffprobe_exe or not media_path.is_file():
+        return 0.0
+    try:
+        out = subprocess.check_output(
+            [
+                ffprobe_exe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            text=True,
+            timeout=15,
+        ).strip()
+        return max(0.0, float(out))
+    except Exception:
+        return 0.0
+
+
+def apply_outro_sfx_to_video(
+    video_path: Path,
+    outro_sfx_path: Path,
+    settings: Settings,
+    *,
+    volume: float = 0.90,
+    mode: OutroSfxMode = "overlay",
+    audio_loudnorm: bool = True,
+    ffmpeg_exe: str | None = None,
+    ffprobe_exe: str | None = None,
+    encoder_args: tuple[str, ...] | None = None,
+    progress_callback: ProgressCallback | None = None,
+) -> Path:
+    """Mix an outro/meme SFX at the end of a rendered MP4 (`overlay` or `append_freeze`)."""
+    if not video_path.is_file() or not outro_sfx_path.is_file() or volume <= 0.0:
+        return video_path
+
+    resolved_ffmpeg = ffmpeg_exe or ensure_ffmpeg_available(settings)
+    resolved_ffprobe = ffprobe_exe or settings.resolve_ffprobe_bin()
+    video_dur = _probe_media_duration(video_path, resolved_ffprobe)
+    raw_sfx_dur = _probe_media_duration(outro_sfx_path, resolved_ffprobe)
+    sfx_dur = round(max(0.2, min(raw_sfx_dur if raw_sfx_dur > 0.0 else 1.5, 8.0)), 3)
+    if video_dur <= 0.0:
+        return video_path
+
+    temp_out = video_path.with_name(f"{video_path.stem}_with_outro.mp4")
+    loudnorm_tail = ",loudnorm=I=-14:TP=-1.5:LRA=11" if audio_loudnorm else ""
+
+    _notify(
+        progress_callback,
+        f"Memasang Outro / Meme SFX (`{outro_sfx_path.name}`, mode `{mode}`) "
+        f"di akhir `{video_path.name}`...",
+    )
+    try:
+        if mode == "append_freeze":
+            delay_ms = int(round(video_dur * 1000))
+            total_dur = round(video_dur + sfx_dur, 3)
+            active_enc = (
+                list(encoder_args)
+                if encoder_args
+                else list(
+                    detect_video_encoder(
+                        resolved_ffmpeg, prefer_hardware=settings.use_hardware_encoder
+                    ).ffmpeg_args
+                )
+            )
+            fc = (
+                f"[0:v]tpad=stop_mode=clone:stop_duration={sfx_dur:.3f}[vout];"
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"atrim=duration={sfx_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={volume:.3f},adelay={delay_ms}|{delay_ms}:all=1[a1];"
+                "[a0][a1]amix=inputs=2:duration=longest:dropout_transition=2:normalize=0,"
+                f"atrim=duration={total_dur:.3f},asetpts=PTS-STARTPTS{loudnorm_tail}[aout]"
+            )
+            cmd = [
+                resolved_ffmpeg,
+                "-y",
+                "-i",
+                str(video_path),
+                "-i",
+                str(outro_sfx_path),
+                "-filter_complex",
+                fc,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                *active_enc,
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-t",
+                f"{total_dur:.3f}",
+                "-movflags",
+                "+faststart",
+                str(temp_out),
+            ]
+        else:
+            delay_ms = int(round(max(0.0, video_dur - sfx_dur) * 1000))
+            fc = (
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[a0];"
+                f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+                f"atrim=duration={sfx_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={volume:.3f},adelay={delay_ms}|{delay_ms}:all=1[a1];"
+                f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=2:normalize=0"
+                f"{loudnorm_tail}[aout]"
+            )
+            cmd = [
+                resolved_ffmpeg,
+                "-y",
+                "-i",
+                str(video_path),
+                "-i",
+                str(outro_sfx_path),
+                "-filter_complex",
+                fc,
+                "-map",
+                "0:v",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(temp_out),
+            ]
+
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not temp_out.is_file():
+            tail = "\n".join(res.stderr.strip().splitlines()[-8:])
+            raise RuntimeError(f"FFmpeg failed while applying outro SFX:\n{tail}")
+        os.replace(temp_out, video_path)
+        return video_path
+    finally:
+        if temp_out.exists():
+            try:
+                temp_out.unlink()
+            except OSError:
+                pass

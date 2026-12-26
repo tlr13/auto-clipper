@@ -608,7 +608,9 @@ def evaluate_transformative_readiness(
         missing.append("Aktifkan Progress Bar, Badge Editorial, atau Hook Pill (+15)")
 
     is_clean_native = options.layout in {"vertical_crop", "vertical_split", "square_crop"}
-    has_audio_prod = options.bgm_enabled or options.hook_sfx_enabled or has_vo
+    has_audio_prod = (
+        options.bgm_enabled or options.hook_sfx_enabled or options.outro_sfx_enabled or has_vo
+    )
     if is_clean_native and has_audio_prod:
         score += 15
         passed.append("Framing Native 9:16 Tanpa Border Statis + Lapisan Produksi Audio")
