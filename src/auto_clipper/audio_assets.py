@@ -40,6 +40,7 @@ class StudioDefaults(BaseModel):
     opening_hook_seconds: float = Field(default=4.5, ge=2.0, le=10.0)
     title_font: str = "Inter"
     title_font_size: int = Field(default=0, ge=0, le=120)
+    title_y_percent: int = Field(default=0, ge=0, le=80)
     bgm_enabled: bool = True
     bgm_filename: str = DEFAULT_BGM_FILENAME
     bgm_volume_pct: int = Field(default=16, ge=0, le=100)

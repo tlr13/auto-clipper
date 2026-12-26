@@ -1332,7 +1332,11 @@ def _apply_pending_profile_to_state(opts: RenderOptions) -> None:
     st.session_state["studio_subtitle_source"] = opts.subtitle_source
     st.session_state["studio_subtitle_translation"] = opts.subtitle_translation
     st.session_state["studio_subtitle_target_lang"] = opts.subtitle_target_language
+    st.session_state["studio_enable_word_alignment"] = opts.enable_word_alignment
     st.session_state["studio_hook_banner_style"] = opts.hook_banner_style
+    st.session_state["studio_title_y_percent"] = (
+        int(round(opts.title_y_percent)) if opts.title_y_percent is not None else 0
+    )
     st.session_state["studio_show_source_badge"] = opts.show_source_badge
     st.session_state["studio_source_badge_text"] = opts.source_badge_text
     st.session_state["studio_isolate_subfolders"] = opts.isolate_render_subfolders
@@ -1890,6 +1894,14 @@ def _render_studio_panel(
                     step=0.05,
                     disabled=caption_style == "none",
                 )
+                enable_word_alignment = st.checkbox(
+                    "Presisi Karaoke Per-Kata (stable-ts Alignment)",
+                    value=defaults.enable_word_alignment,
+                    disabled=caption_style == "none",
+                    key="studio_enable_word_alignment",
+                    help="Menyelaraskan perpindahan warna kata langsung ke gelombang suara "
+                    "klip via stable-ts (0 token AI, akurasi ~20-50ms).",
+                )
             with tc3:
                 show_hook = st.checkbox(
                     "Tampilkan Opening Hook / Title Banner",
@@ -1968,9 +1980,15 @@ def _render_studio_panel(
                     "Posisi Vertikal Hook (% dari atas, 0 = otomatis)",
                     min_value=0,
                     max_value=80,
-                    value=0,
+                    value=int(defaults.title_y_percent),
                     step=1,
                     disabled=not show_hook,
+                    key="studio_title_y_percent",
+                    help=(
+                        "0 = otomatis. Di layout Split-Screen (9:16), otomatis ditempatkan tepat "
+                        "di bawah batas facecam (38.3% / y=736px) agar dagu & mulut streamer "
+                        "tidak tertutup banner."
+                    ),
                 )
                 tp_col, ts_col = st.columns(2)
                 with tp_col:
@@ -2444,6 +2462,7 @@ def _render_studio_panel(
                             opening_hook_seconds=float(hook_seconds),
                             title_font=title_font,
                             title_font_size=int(title_size_custom),
+                            title_y_percent=int(title_y_custom),
                             bgm_enabled=bgm_enabled,
                             bgm_filename=bgm_path.name if bgm_path else defaults.bgm_filename,
                             bgm_volume_pct=int(bgm_vol_pct),
@@ -2472,6 +2491,7 @@ def _render_studio_panel(
                             "studio_bgm_select",
                             "studio_sfx_enabled",
                             "studio_sfx_select",
+                            "studio_title_y_percent",
                         ):
                             st.session_state.pop(k, None)
                         st.rerun()
@@ -2577,6 +2597,7 @@ def _render_studio_panel(
         text_case=text_case,
         subtitle_y_percent=float(sub_y_custom) if sub_y_custom > 0 else None,
         subtitle_offset_seconds=float(sub_offset),
+        enable_word_alignment=enable_word_alignment,
         show_opening_hook=show_hook,
         hook_banner_style=hook_banner_style,
         hook_text_source=hook_text_source,

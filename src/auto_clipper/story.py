@@ -714,7 +714,8 @@ def _render_narrated_bridge_segment(
     if options.title_y_percent is not None:
         raw_y = int(round(play_h * (options.title_y_percent / 100.0)))
     elif options.layout == "vertical_split" and play_h > play_w:
-        raw_y = 720 - (bh // 2)
+        # Anchor cleanly below the 720px facecam seam so face/mouth stay unobstructed
+        raw_y = 736
     else:
         raw_y = int(round(play_h * (0.14 if play_h > play_w else 0.08)))
     pill_y = max(8, min(max(8, play_h - bh - 8), raw_y))

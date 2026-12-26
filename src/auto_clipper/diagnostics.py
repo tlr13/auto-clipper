@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from auto_clipper.align import is_stable_ts_available
 from auto_clipper.config import Settings
 from auto_clipper.cutter import sanitize_filename
 from auto_clipper.encoders import detect_video_encoder
@@ -64,6 +65,7 @@ def collect_hardware_diagnostics(settings: Settings) -> dict[str, Any]:
         "cookies_configured": env_status["cookies_configured"],
         "llm_provider": settings.llm_provider,
         "groq_whisper_ready": bool(settings.groq_api_key.strip()),
+        "stable_ts_ready": is_stable_ts_available(),
     }
 
 
@@ -83,6 +85,7 @@ def format_diagnostics_report(info: dict[str, Any]) -> str:
         f"YT Cookies  : {'Configured' if info.get('cookies_configured') else 'Not set'}",
         f"LLM Provider: {info.get('llm_provider', '-')}",
         f"Groq Whisper: {'Ready' if info.get('groq_whisper_ready') else 'Not set'}",
+        f"stable-ts   : {'Ready' if info.get('stable_ts_ready') else 'Not installed'}",
     ]
     return "\n".join(lines)
 

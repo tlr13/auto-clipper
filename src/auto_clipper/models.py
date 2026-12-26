@@ -422,6 +422,7 @@ class RenderOptions(BaseModel):
     text_case: TextCaseMode = "theme"
     subtitle_y_percent: float | None = Field(default=None, ge=5.0, le=95.0)
     subtitle_offset_seconds: float = Field(default=0.0, ge=-3.0, le=3.0)
+    enable_word_alignment: bool = True
     show_opening_hook: bool = False
     hook_banner_style: HookBannerStyle = "dark_box"
     hook_text_source: HookTextSource = "title"

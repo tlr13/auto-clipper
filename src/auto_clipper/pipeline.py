@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from auto_clipper.align import align_transcript_to_audio, transcribe_clip_slice_stable
 from auto_clipper.analyze import refine_clips, select_clips, select_clips_local_heuristic
 from auto_clipper.audio_ai import (
     generate_clip_metadata_from_audio,
@@ -635,6 +636,7 @@ def render_manifest(
             clip_transcript = transcript
             gemini_translated_already = False
             used_subtitle_override = False
+            used_stable_ts_direct = False
 
             if has_advanced_fx:
                 if active_candidate.subtitle_override:
@@ -704,17 +706,30 @@ def render_manifest(
                             f"Gemini Audio gagal ({gem_exc}), beralih ke Whisper lokal...",
                         )
                         try:
-                            whisper_clip_tr = transcribe_clip_slice(
-                                source_video,
-                                cut_start,
-                                cut_end,
-                                cfg,
-                                time_offset_seconds=active_candidate.start_seconds,
-                                ffmpeg_bin=ffmpeg_exe,
-                                progress_callback=progress_callback,
+                            whisper_clip_tr = (
+                                transcribe_clip_slice_stable(
+                                    source_video,
+                                    cut_start,
+                                    cut_end,
+                                    cfg,
+                                    time_offset_seconds=active_candidate.start_seconds,
+                                    ffmpeg_bin=ffmpeg_exe,
+                                    progress_callback=progress_callback,
+                                )
+                                if options.enable_word_alignment
+                                else transcribe_clip_slice(
+                                    source_video,
+                                    cut_start,
+                                    cut_end,
+                                    cfg,
+                                    time_offset_seconds=active_candidate.start_seconds,
+                                    ffmpeg_bin=ffmpeg_exe,
+                                    progress_callback=progress_callback,
+                                )
                             )
                             if whisper_clip_tr.segments:
                                 clip_transcript = whisper_clip_tr
+                                used_stable_ts_direct = options.enable_word_alignment
                         except Exception:
                             pass
                 elif (
@@ -740,7 +755,36 @@ def render_manifest(
                             f"Groq Whisper gagal ({groq_exc}), beralih ke Whisper lokal...",
                         )
                         try:
-                            whisper_clip_tr = transcribe_clip_slice(
+                            whisper_clip_tr = (
+                                transcribe_clip_slice_stable(
+                                    source_video,
+                                    cut_start,
+                                    cut_end,
+                                    cfg,
+                                    time_offset_seconds=active_candidate.start_seconds,
+                                    ffmpeg_bin=ffmpeg_exe,
+                                    progress_callback=progress_callback,
+                                )
+                                if options.enable_word_alignment
+                                else transcribe_clip_slice(
+                                    source_video,
+                                    cut_start,
+                                    cut_end,
+                                    cfg,
+                                    time_offset_seconds=active_candidate.start_seconds,
+                                    ffmpeg_bin=ffmpeg_exe,
+                                    progress_callback=progress_callback,
+                                )
+                            )
+                            if whisper_clip_tr.segments:
+                                clip_transcript = whisper_clip_tr
+                                used_stable_ts_direct = options.enable_word_alignment
+                        except Exception:
+                            pass
+                elif options.caption_style != "none" and options.subtitle_source == "whisper":
+                    try:
+                        whisper_clip_tr = (
+                            transcribe_clip_slice_stable(
                                 source_video,
                                 cut_start,
                                 cut_end,
@@ -749,23 +793,20 @@ def render_manifest(
                                 ffmpeg_bin=ffmpeg_exe,
                                 progress_callback=progress_callback,
                             )
-                            if whisper_clip_tr.segments:
-                                clip_transcript = whisper_clip_tr
-                        except Exception:
-                            pass
-                elif options.caption_style != "none" and options.subtitle_source == "whisper":
-                    try:
-                        whisper_clip_tr = transcribe_clip_slice(
-                            source_video,
-                            cut_start,
-                            cut_end,
-                            cfg,
-                            time_offset_seconds=active_candidate.start_seconds,
-                            ffmpeg_bin=ffmpeg_exe,
-                            progress_callback=progress_callback,
+                            if options.enable_word_alignment
+                            else transcribe_clip_slice(
+                                source_video,
+                                cut_start,
+                                cut_end,
+                                cfg,
+                                time_offset_seconds=active_candidate.start_seconds,
+                                ffmpeg_bin=ffmpeg_exe,
+                                progress_callback=progress_callback,
+                            )
                         )
                         if whisper_clip_tr.segments:
                             clip_transcript = whisper_clip_tr
+                            used_stable_ts_direct = options.enable_word_alignment
                     except Exception:
                         pass
 
@@ -813,6 +854,30 @@ def render_manifest(
 
             if has_advanced_fx:
                 from auto_clipper.styling import build_render_plan
+
+                if (
+                    options.caption_style != "none"
+                    and options.enable_word_alignment
+                    and not used_stable_ts_direct
+                    and clip_transcript is not None
+                    and clip_transcript.segments
+                ):
+                    try:
+                        clip_transcript = align_transcript_to_audio(
+                            clip_transcript,
+                            source_video,
+                            cut_start,
+                            cut_end,
+                            cfg,
+                            time_offset_seconds=active_candidate.start_seconds,
+                            ffmpeg_bin=ffmpeg_exe,
+                            progress_callback=progress_callback,
+                        )
+                    except Exception as align_exc:
+                        _notify(
+                            progress_callback,
+                            f"Alignment stable-ts dilewati ({align_exc}), memakai timing bawaan.",
+                        )
 
                 if (
                     options.caption_style != "none"

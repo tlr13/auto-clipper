@@ -247,9 +247,13 @@ def test_long_words_and_phrases_never_overflow_ass_frame() -> None:
     assert r"{\fs" in mega_lines[0]
 
     # HookBanner with extreme unbroken title word automatically shrinks below default 74px
+    # and stays below the 720px facecam seam in vertical_split
     hook_style = [line for line in script.splitlines() if line.startswith("Style: HookBanner,")][0]
-    hook_fs = int(hook_style.split(",")[2])
+    hook_parts = hook_style.split(",")
+    hook_fs = int(hook_parts[2])
+    hook_margin_v = int(hook_parts[21])
     assert 28 <= hook_fs < 74
+    assert hook_margin_v >= 720
 
 
 def test_white_pill_hook_banner_png_and_overlay_filter_plan(tmp_path: Path) -> None:
@@ -289,7 +293,7 @@ def test_white_pill_hook_banner_png_and_overlay_filter_plan(tmp_path: Path) -> N
     assert len(plan.extra_inputs) == 1
     assert plan.extra_inputs[0][1] == plan.hook_banner_path
     assert plan.filter_complex is not None
-    assert "overlay=(W-w)/2:" in plan.filter_complex
+    assert "overlay=(W-w)/2:736:" in plan.filter_complex
     assert "eof_action=repeat:enable='between(t,0,4.500)'" in plan.filter_complex
 
     with Image.open(plan.hook_banner_path) as im:

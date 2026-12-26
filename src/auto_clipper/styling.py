@@ -1178,7 +1178,8 @@ def build_ass_script(
     if options.title_y_percent is not None:
         hook_margin_v = max(20, int(play_res_y * (options.title_y_percent / 100.0)))
     elif options.layout == "vertical_split" and is_vertical:
-        hook_margin_v = int(play_res_y * 0.345)
+        # Place cleanly below the 720px (37.5%) facecam panel so mouth/chin stay unobstructed
+        hook_margin_v = int(play_res_y * 0.385)
     else:
         # Top safe zone: below Reels/TikTok status & tab bar (~0-12%)
         hook_margin_v = int(play_res_y * (0.135 if is_vertical else 0.08))
@@ -1719,8 +1720,9 @@ def build_render_plan(
             if options.title_y_percent is not None:
                 raw_y = int(round(play_h * (options.title_y_percent / 100.0)))
             elif options.layout == "vertical_split" and play_h > play_w:
-                # Center cleanly over the 720px facecam/gameplay seam (classic Reels split look)
-                raw_y = 720 - (bh // 2)
+                # Anchor cleanly below the 720px facecam seam so the streamer's chin/mouth
+                # remain 100% visible while leaving generous clearance above karaoke captions
+                raw_y = 736
             else:
                 raw_y = int(round(play_h * (0.135 if play_h > play_w else 0.08)))
             hook_banner_y = max(8, min(max(8, play_h - bh - 8), raw_y))

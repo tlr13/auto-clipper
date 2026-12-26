@@ -37,6 +37,7 @@ def test_studio_defaults_enable_bigger_hook_bgm_and_sfx_out_of_the_box(tmp_path:
             "watermark_enabled": True,
             "watermark_text": "@MyChannel",
             "hook_duration_mode": "entire",
+            "title_y_percent": 40,
         }
     )
     save_studio_defaults(custom, prefs_path)
@@ -45,6 +46,7 @@ def test_studio_defaults_enable_bigger_hook_bgm_and_sfx_out_of_the_box(tmp_path:
     assert reloaded.watermark_enabled is True
     assert reloaded.watermark_text == "@MyChannel"
     assert reloaded.hook_duration_mode == "entire"
+    assert reloaded.title_y_percent == 40
 
 
 def test_ensure_default_audio_assets_and_catalog_listing(tmp_path: Path) -> None:

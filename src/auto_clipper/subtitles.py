@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from auto_clipper.align import transcribe_clip_slice_stable
 from auto_clipper.audio_ai import transcribe_clip_with_gemini_audio
 from auto_clipper.config import Settings
 from auto_clipper.ingest import _find_cached_video, download_audio_section
@@ -19,7 +20,7 @@ from auto_clipper.models import (
     WordTimestamp,
 )
 from auto_clipper.styling import _tokenize_segment_text
-from auto_clipper.transcribe import transcribe_clip_slice, transcribe_with_groq_whisper
+from auto_clipper.transcribe import transcribe_with_groq_whisper
 from auto_clipper.translate import translate_clip_transcript
 
 ProgressCallback = Callable[[str], None]
@@ -352,7 +353,7 @@ def prepare_clip_subtitles(
                 progress_callback=progress_callback,
             )
         else:
-            clip_tr = transcribe_clip_slice(
+            clip_tr = transcribe_clip_slice_stable(
                 media_path,
                 cut_s,
                 cut_e,
